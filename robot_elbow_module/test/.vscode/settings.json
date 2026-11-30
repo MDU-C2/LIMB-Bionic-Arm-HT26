@@ -1,5 +1,5 @@
 {
-    "idf.portWin": "COM3",
+    "idf.portWin": "COM8",
     "idf.flashType": "UART",
-    "idf.monitorNoReset": true
+    "idf.monitorNoReset": false
 }

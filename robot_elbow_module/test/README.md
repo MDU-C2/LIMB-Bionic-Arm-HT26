@@ -5,12 +5,13 @@ terminal.
 
 ```powershell
 idf.py build
-idf.py -p COM5 flash monitor --no-reset
+idf.py -p COM3 flash monitor
 ```
 
-Replace `COM5` with the elbow board's port. Flashing boots the test and starts
-one move. `--no-reset` keeps the monitor from rebooting the board and starting
-another move. The VS Code workspace enables the same monitor setting.
+Replace `COM3` with the elbow board's port. Flashing leaves the board in the
+bootloader. IDF Monitor resets it on connection to start one move and show the
+boot log. VS Code's **Build, Flash and Monitor** uses the same sequence. If you
+only flash, press the board's reset button to start the test.
 
 This test only needs the elbow board and powered stepper driver. It sends STEP on
 GPIO7 and DIR on GPIO6. The driver's enable and microstepping are set in hardware.

@@ -15,13 +15,14 @@ static const char* const TAG = "elbow_motor_test";
 
 // Assign the physical pose at boot a joint angle, then set the desired angle.
 // With a starting angle of 0, try +0.1 or -0.1 for the first direction check.
+//Positive move forearm downward, negative move forearm upward. The test will fail if the requested move exceeds kMaxTravelDeg.
 static const float kStartingAngleDeg = 0.0f;
-static const float kTargetAngleDeg = 90.0f;
-static const float kJogSpeedDegPerSec = 30.0f;
-static const float kMaxTravelDeg = 100.0f;
+static const float kTargetAngleDeg = 5.0f;
+static const float kJogSpeedDegPerSec = 2.0f;
+static const float kMaxTravelDeg = 5.0f;
 
 // Match the elbow motor, gearing and hardware microstep mode.
-static const float kGearRatio = 19.0f;
+static const float kGearRatio = 15.0f;
 static const bool kReverseDirection = true;
 
 enum {

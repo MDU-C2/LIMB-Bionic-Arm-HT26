@@ -8,9 +8,10 @@ set -eu
 script_name="$0"
 
 usage() {
-  echo "This script sets up a virtual CAN interface on the Jetson AGX Orin."
+  echo "This script configures the CAN interfaces on the Jetson AGX Orin."
   echo ""
-  echo "Usage: $script_name [loopback|--help|-h]"
+  echo "Usage: $script_name [can0|loopback|--help|-h]"
+  echo "  can0     Configure only CAN0 in normal mode for a two-node test."
   echo ""
   echo "  loopback"
   echo "    If loopback is specified, the virtual interface will be set up as a loopback"
@@ -29,35 +30,40 @@ if [ "$arg" = "--help" ] || [ "$arg" = "-h" ] || [ "$#" -gt 1 ]; then
   exit 0
 fi
 
-if [ -n "$arg" ] && [ "$arg" != "loopback" ]; then
-  usage
-  exit 0
-fi
-
-controller1_status=$(cat /proc/device-tree/mttcan\@c310000/status)
-if [ "$controller1_status" != "okay" ]; then
-  echo "FATAL: CAN controller1 is not reporting okay!" >&2
-  exit 1
-fi
-controller2_status=$(cat /proc/device-tree/mttcan\@c320000/status)
-if [ "$controller2_status" != "okay" ]; then
-  echo "FATAL: CAN controller 2 is not reporting okay!" >&2
-  exit 1
-fi
+case "$arg" in
+  can0) interfaces=can0 ;;
+  ''|loopback) interfaces='can0 can1' ;;
+  *) usage >&2; exit 2 ;;
+esac
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "FATAL: This script must be run as root so it can set up the CAN interface." >&2
   exit 1
 fi
 
+check_controller() {
+  status_path="/proc/device-tree/mttcan@$1/status"
+  if [ ! -r "$status_path" ] || [ "$(tr -d '\000' < "$status_path")" != "okay" ]; then
+    echo "FATAL: CAN controller at $1 is disabled or missing in the device tree." >&2
+    exit 1
+  fi
+}
+
+check_controller c310000
+if [ "$arg" != can0 ]; then
+  check_controller c320000
+fi
+
 # can0_din
 busybox devmem 0x0c303018 w 0x458
 # can0_dout
 busybox devmem 0x0c303010 w 0x400
-# can1_din
-busybox devmem 0x0c303008 w 0x458
-# can1_dout
-busybox devmem 0x0c303000 w 0x400
+if [ "$arg" != can0 ]; then
+  # can1_din
+  busybox devmem 0x0c303008 w 0x458
+  # can1_dout
+  busybox devmem 0x0c303000 w 0x400
+fi
 
 modprobe can
 modprobe can_raw
@@ -65,24 +71,16 @@ modprobe mttcan
 
 echo "Configuring Jetson AGX Orin CAN interfaces..." >&2
 
-# Stop both CAN interfaces before reconfiguration
-ip link set can0 down
-ip link set can1 down
-
-if [ "$arg" = "loopback" ]; then
-    echo "Configuring CAN loopback mode..."
-    ip link set can0 type can bitrate 500000 loopback on
-    ip link set can1 type can bitrate 500000 loopback on
-else
-    echo "Configuring CAN normal mode..."
-    ip link set can0 type can bitrate 1000000 \
-        loopback off berr-reporting on restart-ms 100
-    ip link set can1 type can bitrate 1000000 \
-        loopback off berr-reporting on restart-ms 100
-fi
-# Start both interfaces after configuration
-ip link set can0 up
-ip link set can1 up
+for interface in $interfaces; do
+  ip link set "$interface" down
+  if [ "$arg" = loopback ]; then
+    ip link set "$interface" type can bitrate 500000 loopback on listen-only off
+  else
+    ip link set "$interface" type can bitrate 1000000 \
+      loopback off listen-only off berr-reporting on restart-ms 100
+  fi
+  ip link set "$interface" up
+done
 echo "CAN setup completed."
 
 #if [ "$arg" = "loopback" ]; then

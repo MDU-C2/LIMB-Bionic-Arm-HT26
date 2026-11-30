@@ -2,6 +2,24 @@
 This guide is to help with debugging the robotic arm's CAN - system.
 The goal is not primarly to move or controll the arm, but to confirm the communication between the AGX ORIN <-> CAN-Buss <-> ESP32-nodes is stable and free from inormalitise.
 
+## Automatiserat CAN-test för Bicep V3.0
+
+Anslut Orin och armbågen via varsin matad transceiver. Koppla CANH, CANL och gemensam GND. Låt övriga CAN-noder och armbågens 24 V-matning vara urkopplade. USB-C driver ESP32-C3. På J5 är pin 1 TX, pin 2 RX, pin 3 3,3 V och pin 4 GND. På AGX Orin är J30 pin 31 CAN0_DOUT och pin 29 CAN0_DIN. Med båda noderna strömlösa ska termineringen mellan CANH och CANL mäta ungefär 60 Ω.
+
+Flasha aktuell CAN-testfirmware för `robot_elbow_module` med `esp32c3` och legacy-motorstyrning avstängd. Kör sedan följande **på Orin** från katalogen som innehåller både `test_elbow_can.py` och `agx_setup_can.sh`.
+
+```bash
+sudo python3 test_elbow_can.py
+```
+
+Scriptet konfigurerar `can0` för 1 Mbit/s och skickar tio `0x555`-ramar med åtta slumpmässiga byte per ram. Armbågen svarar med samma data på `0x556`. Ett godkänt test kräver tio matchande svar, `ERROR-ACTIVE` och oförändrade CAN-felräknare. Använd `python3 test_elbow_can.py --no-setup` om `can0` redan är konfigurerat.
+
+| Resultat | Kontroll |
+| --- | --- |
+| `can0` saknas eller setupen avbryts | Kontrollera att CAN0 är aktiv i Orins device tree och att `mttcan` kan laddas. |
+| Uteblivet svar med ökande TX-fel eller `bus-off` | Kontrollera båda transceivrarnas matning, GND, CANH/CANL och terminering. Starta om armbågen när `can0` är uppe och kör om testet. |
+| Uteblivet svar utan nya CAN-fel | Läs USB-monitorn. Om armbågen loggar `ID=0x555`, kontrollera att aktuell testfirmware är flashad och om armbågen loggar `CAN test reply failed`. |
+
 ## 0. Safety first
 During CAN-debugging:
 - Do NOT connect the motors if there is a risk that they can start moving.
@@ -282,21 +300,22 @@ candump -x can0
 ```
 Stop candump with Ctrl + C
 
-### Test 2: Send a known CAN Frame
-Keep terminal 1 open and candump can0 running. Open Terminal 2 and run:
+### Test 2: Check traffic in both directions with the elbow
+
+Keep `candump` running and reset the elbow. Its startup frame is `123 [4] 11 22 33 44`. In a second Orin terminal, send a diagnostic request to the updated elbow firmware.
 
 ```bash
-cansend can0 123#11223344
+cansend can0 555#0102030405060708
 ```
-Terminal 1 should now received:
-can0  123  [4]  11 22 33 44
-This means:
-can0        = CAN interface
-123         = CAN identifier
-[4]         = 4 data bytes
-11 22 33 44 = payload
 
-Now AGX Orin CAN interface is active and that CAN frames can be sent and obvserved through can0. 
+The elbow USB monitor should log `CAN RX | ID=0x555 | DLC=8`. Look for the elbow's reply in `candump`.
+
+```text
+can0  556  [8]  01 02 03 04 05 06 07 08
+```
+
+`candump` can also show the locally sent `0x555` frame. The matching `0x556` reply confirms the round trip.
+
 Now check the counter again:
 
 ```bash
@@ -351,7 +370,7 @@ This opens the ESP-IDF Installation Manager.
 If the Installation Manager opens correctly, check if ESP-IDF v5.5.5 is already installed.
 If v5.5.5 is not installed, install:
 - ESP-IDF version: `v5.5.5`
-- Target: `esp32c3`
+- Targets `esp32c3` and `esp32` if you are also building the revised shoulder PCB
 - Required tools and prerequisites
 
 If the Installation Manager does not open correctly and gets stuck on:
@@ -372,6 +391,8 @@ To install ESP-IDF v5.5.5 for ESP32-C3
   --target esp32c3 `
   --install-all-prerequisites true
 ```
+For the revised shoulder, use `--target esp32` in the install command.
+
 After installation is complete check again:
 ```powershell
 & 'C:\Users\<USERNAME>\.espressif\eim_gui\eim-gui-windows-x64-v0.20.0.exe' list
@@ -387,16 +408,21 @@ idf.py --version
 ```
 You should receive the version and not `idf.py is not recognized`, then you are not in the activated ESP-IDF environment.
 Once `idf.py --version` works, the ESP-IDF environment is activated.
-Continue with step 9.5 to verify that the project target is set to ESP32-C3.
+Continue with step 9.5 to verify the target for the PCB you are building.
 
-### 9.5 Make sure the ESP-IDF target is set to ESP32-C3
-The ESP32 nodes in this project use the ESP32-C3 target.
+### 9.5 Select the ESP-IDF target for the PCB
+
+| PCB | ESP-IDF target |
+| --- | --- |
+| Revised shoulder (`revisedShoulder-1.pdf`) | `esp32` |
+| Bicep Module V3.0, legacy shoulder and elbow, hand nodes | `esp32c3` |
+
 Inside the ESP-IDF terminal, first check if the environment already has a target set:
 
 ```powershell
 echo $env:IDF_TARGET
 ```
-If the output is: esp32 remove the target
+If the output is a target for a different PCB, clear the environment override.
 ```powershell
 Remove-Item Env:IDF_TARGET
 ```
@@ -406,14 +432,14 @@ Then check again:
 echo $env:IDF_TARGET
 ```
 
-The output should now be empty, then you can set the new target to ESP32-C3:
+From the module directory, select the target for the PCB. For the revised shoulder use `idf.py set-target esp32`. For an ESP32-C3 node use the following command.
 ```powershell
 idf.py set-target esp32c3
 ```
 
-Now the project is ready to be built, flashed and monitored.
+The revised shoulder uses its UART0 pins for CAN. Observe its test frame on the CAN bus. See the [shoulder README](robot_shoulder_module/readme.md) and [elbow README](robot_elbow_module/readme.md) for the pinouts and board-specific setup.
 
-## 10. (CURRENT)Configure and monitor the ESP32 node
+## 10. Hand module follow-up
 
 Så nu vill vi fokusera på ACK/TX-vägen från hand-modulen, inte på programlogiken.
 Jag skulle göra felsökningen i den här ordningen: först stäng av all ström, sedan mäta resistansen mellan CAN-H och CAN-L för att verifiera termineringen, och därefter kontrollera att hand-modulens transceiver verkligen är korrekt ansluten både till bussen och till ESP32:ns TX/RX. När den delen ser rätt ut startar vi upp systemet igen och kör exakt samma 261#00-test.
@@ -453,365 +479,3 @@ Kontrollera för varje ESP32:
 ```text
 Bus-Off recovery enabled? YES / NO
 ```
-
-## 11. Steg 8 – Testa varje ESP32 separat
-
-Testa:
-
-```text
-Orin + ESP32 shoulder
-Orin + ESP32 elbow
-Orin + ESP32 wrist
-Orin + ESP32 hand
-```
-
-För varje test:
-
-| Nod | ERROR-ACTIVE? | RX errors | TX errors | Bus-Off? | CAN-data syns? |
-|---|---|---:|---:|---|---|
-| Shoulder | | | | | |
-| Elbow | | | | | |
-| Wrist | | | | | |
-| Hand | | | | | |
-
-Om tre fungerar bra men en ger mycket errors är det en stark indikation på fel kring den noden:
-
-- kabel
-- connector
-- PCB
-- CAN-transceiver
-- CAN-pins
-- firmware/config
-
-## 12. Steg 9 – Pressure module separat
-
-Eftersom `robot_hand_pressure_module` tidigare haft mycket fel:
-
-```text
-AGX Orin
-   |
-CAN
-   |
-robot_hand_pressure_module
-
-ESP32 powered from PC via USB-C
-```
-
-Kontrollera:
-
-```bash
-candump -x can0
-```
-
-och:
-
-```bash
-ip -d -s link show can0
-```
-
-Om pressure-modulen ensam fortfarande orsakar mycket errors, misstänk i första hand:
-
-1. kabel / lös kontakt
-2. fel CAN-H / CAN-L
-3. jordproblem
-4. CAN-transceiver
-5. PCB-fel
-6. fel GPIO/CAN-pin config
-7. bitrate mismatch
-
-## 13. Steg 10 – Bygg upp nätverket en nod i taget
-
-När varje nod fungerar separat:
-
-```text
-Orin + ESP1
-Orin + ESP1 + ESP2
-Orin + ESP1 + ESP2 + ESP3
-Orin + ESP1 + ESP2 + ESP3 + ESP4
-```
-
-Efter varje tillagd nod:
-
-```bash
-ip -d -s link show can0
-```
-
-och:
-
-```bash
-candump -x can0
-```
-
-Notera exakt när problemen börjar.
-
-## 14. Steg 11 – Jämför robot power OFF och ON
-
-Test A:
-
-```text
-Robot power OFF
-ESP32 via USB
-CAN connected
-```
-
-Test B:
-
-```text
-Robot electronics ON
-Motors OFF
-CAN connected
-```
-
-Test C:
-
-```text
-Robot electronics ON
-Motors enabled
-CAN connected
-```
-
-Fyll i:
-
-| Test | RX errors | TX errors | Bus-Off? | Kommentar |
-|---|---:|---:|---|---|
-| Robot OFF | | | | |
-| Electronics ON | | | | |
-| Motors ON | | | | |
-
-Om errors ökar tydligt när motorerna aktiveras, misstänk:
-
-- EMI
-- ground bounce
-- spänningsdippar
-- dålig jordning
-- störningar på transceiver supply
-- dålig CAN-kabel/topologi
-
-## 15. Steg 12 – Testa lägre bitrate
-
-Nuvarande bitrate:
-
-```text
-1 Mbit/s
-```
-
-Som diagnostiskt test kan ni prova:
-
-```text
-500 kbit/s
-```
-
-Alla noder måste använda samma bitrate:
-
-```text
-Orin      500k
-ESP32 #1  500k
-ESP32 #2  500k
-ESP32 #3  500k
-ESP32 #4  500k
-```
-
-På Orin behöver `agx_setup_can.sh` ändras från:
-
-```bash
-bitrate 1000000
-```
-
-till:
-
-```bash
-bitrate 500000
-```
-
-ESP32-koden måste ändras på motsvarande sätt.
-
-Om:
-
-```text
-1 Mbit/s   = instabil
-500 kbit/s = stabil
-```
-
-tyder det på problem med exempelvis:
-
-- signalintegritet
-- bus topology
-- kabellängder
-- terminering
-- störningar
-- timing
-
-Se detta främst som ett diagnostiskt test.
-
-## 16. Kontrollera jord och kablage
-
-Kontrollera:
-
-- [ ] CAN-H går till CAN-H
-- [ ] CAN-L går till CAN-L
-- [ ] alla connectors sitter ordentligt
-- [ ] ingen kabel är lös
-- [ ] gemensam GND finns där konstruktionen kräver det
-- [ ] transceiverns supply är stabil
-- [ ] inga ledningar går onödigt nära störande motorkablar
-- [ ] terminering finns endast i bussens båda ändar
-
-## 17. När rå CAN-kommunikation är stabil
-
-Först när:
-
-```text
-candump fungerar
-+
-ERROR-ACTIVE stabilt
-+
-inga onormala error counters
-+
-ingen Bus-Off
-```
-
-går vi vidare till Python-programmen.
-
-Ordning:
-
-```text
-1. agx_setup_can.sh
-        ↓
-2. can0
-        ↓
-3. candump
-        ↓
-4. stabil CAN-buss
-        ↓
-5. can_socketcan.py
-        ↓
-6. can_message_parser.py
-        ↓
-7. robot application
-```
-
-## 18. Använd inte motorstyrning som första test
-
-Undvik actuation IDs under första testen:
-
-```text
-0x220
-0x221
-0x222
-0x240
-0x260
-0x261 ...
-```
-
-De används för faktisk motorstyrning.
-
-Första målet är att bara ta emot och observera CAN-trafik.
-
-## 19. Dokumentationsproblem som ska utredas senare
-
-### Pressure
-`message_data_layout.md` beskriver pressure som 2-byte integer i millivolt, medan `can_message_parser.py` tolkar pressure som float32.
-
-Det måste verifieras mot ESP32-koden.
-
-### IMU
-Dokumentationen beskriver att varje IMU-float skickas i separat CAN-frame eftersom klassisk CAN bara tillåter 8 data bytes.
-
-Parsern verkar däremot förvänta sig tre float32 i samma meddelande för vissa IDs.
-
-Tre float32 = 12 bytes, vilket inte får plats i klassisk CAN.
-
-Därför måste aktuell ESP32-firmware användas som huvudsaklig referens.
-
-## 20. Resultatmall
-
-### Datum
-`________________________`
-
-### Setup
-
-ESP32-nod:
-`________________________`
-
-Bitrate:
-`________________________`
-
-Robot power:
-- [ ] OFF
-- [ ] ON
-
-Motorer:
-- [ ] OFF
-- [ ] ON
-
-ESP32 powered by:
-- [ ] Robot
-- [ ] USB
-
-### CAN status
-
-```text
-State:
-TX error:
-RX error:
-Bus-Off:
-```
-
-### Candump output
-
-```text
-
-```
-
-### ESP32 monitor output
-
-```text
-
-```
-
-### Vad hände?
-
-```text
-
-```
-
-### Nästa test
-
-```text
-
-```
-
-## 21. Kort felsökningsordning
-
-```text
-1. Motorer OFF
-2. Koppla EN ESP32
-3. Mät CAN-H ↔ CAN-L ≈ 60 Ω
-4. sudo scripts/agx_setup_can.sh
-5. ip -d -s link show can0
-6. candump -x can0
-7. ESP32 serial monitor
-8. Kontrollera errors / Bus-Off
-9. Testa varje ESP separat
-10. Bygg sedan upp nätverket en nod i taget
-11. Testa robot power ON
-12. Testa motors ON
-13. Testa 500 kbit/s om nödvändigt
-14. Först därefter Python och motorstyrning
-```
-
-## Frågor / anteckningar
-
-Skriv gärna direkt under punkterna i den här filen när något är oklart.
-
-Exempel:
-
-```text
-FRÅGA:
-Vad menas med ERROR-PASSIVE?
-
-SVAR:
-[lägg in svar här]
-```
-
-På så sätt kan filen växa till projektets egen CAN-felsökningsmanual.

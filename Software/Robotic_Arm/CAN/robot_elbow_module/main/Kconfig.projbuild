@@ -1,7 +1,16 @@
 mainmenu "Robot elbow module"
     menu "LIMB config"
+        config LEGACY_MOTOR_CONTROL
+            bool "Enable motor control for the legacy elbow PCB"
+            default n
+            help
+                Select only for the earlier LIMB Biceps board with an analog
+                potentiometer and I2C IMU. Bicep Module V3.0 uses a different
+                CAN pinout and an SPI connector in place of those inputs.
+
         config IMU_ENABLED
             bool "Enable IMU"
+            depends on LEGACY_MOTOR_CONTROL
             default y
             help
                 This option enables the IMU. In case the IMU isn't needed, you can turn it off using this option.

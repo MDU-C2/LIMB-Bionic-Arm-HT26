@@ -109,3 +109,76 @@ Calibration uses a provisional initial recording window, sensor streams are not 
 - [ ] **Synchronization:** Validate BLE/camera timing, sampling rates and processing delays.
 - [ ] **Sensor Fusion:** Combine processed EMG, IMU and camera data to estimate arm movement and hand states.
 - [ ] **Final Validation:** Test several recordings, tune parameters and verify real-time performance on Jetson AGX Orin.
+
+
+## Preprocessing V1 – Validation Status
+
+**Dataset:** S100, 30 analyzed recordings (8 seconds each).
+**Sensors:** EMG, 2 IMUs, OAK-D Lite.
+
+### EMG Validation – Completed (V1)
+
+- [x] **Baseline Stability:** Stable resting EMG activity in T004–T006.
+- [x] **Muscle Activation:** Clear EMG response during hand contractions in T007–T009.
+- [x] **Sampling & Data Integrity:** Approximately 4000 Hz with nearly all samples valid.
+- [x] **Filtering Response:** EMA smoothing validated using T007–T009 and T023–T028. Estimated filtering lag of approximately 10–30 ms.
+- [x] **Movement Artifacts:** Evaluated arm movements in T010–T012 and additional movement recordings. T010 showed an unusually large signal deviation. Accepted for V1 with limitations; artifact suppression is not fully validated.
+
+**Conclusion:** EMG preprocessing is accepted for V1. Current filtering parameters are retained.
+**Known limitation:** Large EMG deviations during arm movements may be caused by electrode movement, cable displacement, or muscle activation. These effects have not been independently distinguished. Revisit if they affect grip detection or downstream processing.
+
+
+### IMU Validation – Completed (V1)
+
+- [x] **Stationary Baseline:** Validated using T001–T003. Both IMUs show low gyroscope noise, stable acceleration near 1 g, and less than 0.2° maximum orientation deviation.
+- [x] **Orientation Algorithm:** Synthetic orientation tests passed. Quaternion estimates remained normalized and valid during the analyzed recordings.
+- [x] **Mounted Stability:** Validated using T004–T006. Maximum observed orientation deviation was approximately 1.8°.
+- [x] **Controlled Rotation:** Evaluated T013–T018. The estimated rotations were consistent with manually performed approximately 90° movements.
+- [x] **Orientation Recovery:** Evaluated T013–T018. T015, T017, and T018 showed approximately 3–6° start-to-end orientation differences.
+- [x] **Dynamic Filtering:** Evaluated T010–T018 and T029–T031. EMA smoothing reduced stationary noise while preserving the main motion dynamics.
+
+**Conclusion:** IMU preprocessing is accepted for V1. Current filtering and orientation estimation parameters are retained.
+**Known Limitations:**
+- Rotation accuracy has not been verified against a calibrated angular reference.
+- Start-to-end differences may include incomplete physical return to the initial position.
+- Absolute yaw may drift without a heading reference.
+- Sensor orientation is expressed in the local IMU reference frame, not an anatomically calibrated arm frame.
+- Exact dynamic filter latency has not been quantified.
+
+
+
+### Camera – Arm Tracking & Depth
+- [x] **Stationary Arm Tracking:** T004–T006 show stable tracking with 100% valid arm observations.
+- [x] **Subpixel OFF Baseline:** Collected reference recordings T019–T021.
+- [ ] **Subpixel ON Comparison:** Record equivalent trials with `setSubpixel(True)` and compare depth resolution, stability and FPS.
+- [ ] **Depth Quantization:** Analyze discrete Z-axis levels and depth jumps in the existing recordings.
+- [ ] **Shoulder Stability:** Examine shoulder displacement during T010–T018 and T029–T031.
+- [ ] **Arm Segment Lengths:** Investigate inconsistent shoulder–elbow and elbow–wrist lengths during movement.
+- [ ] **Camera Distance Accuracy:** Validate absolute depth against known physical distances.
+- [ ] **Camera Performance:** Investigate the approximately 6–7 Hz processed observation rate and possible frame drops.
+
+### Camera – Hand & Grip Tracking
+- [x] **Hand Movement Recordings:** Collected OPEN/CLOSE trials T023–T025.
+- [x] **Object Grip Recordings:** Collected OPEN/GRIP trials T026–T028.
+- [ ] **Finger Curl:** Analyze raw and filtered finger angles during opening, closing and gripping.
+- [ ] **Grip Calibration:** Extract OPEN/GRIP reference values and validate normalized grip closure.
+- [ ] **Tracking Occlusion:** Examine tracking loss and recovery while gripping the cup.
+- [ ] **Finger EMA:** Verify filtering response and stability during finger movements.
+
+### Synchronization & Data Integrity
+
+- [x] **Common Time Reference:** Trial-based timestamp alignment implemented in preprocessing.
+- [x] **Recording Processing:** All 30 known trials processed and analyzed.
+- [x] **IMU & EMG Sampling:** Basic sampling-rate and timestamp checks completed.
+- [ ] **EMG Timestamp Anomalies:** Investigate seven isolated non-increasing timestamp events.
+- [ ] **Camera Timing:** Investigate low observation rates, variable frame intervals and missing observations.
+- [ ] **Physical Synchronization:** Verify relative timing accuracy between EMG, IMU and camera using identifiable events.
+
+### Final Preprocessing Validation
+
+- [ ] **Review Dynamic Recordings:** Investigate flagged IMU and camera measurements.
+- [ ] **Parameter Tuning:** Adjust filters only where validation results demonstrate a need.
+- [ ] **Final Evaluation:** Document measurement accuracy, limitations and suitability for Sensor Fusion.
+
+### Remaining Physical Tests
+- [ ] **IMU Mounting Orientation:** Repeat controlled rotations with different mounting orientations and validate sensor-to-arm alignment.

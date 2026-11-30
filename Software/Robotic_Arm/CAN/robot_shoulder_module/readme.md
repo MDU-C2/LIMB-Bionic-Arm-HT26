@@ -1,5 +1,42 @@
 # Robot shoulder node
 
+## Revised shoulder PCB (`revisedShoulder-1.pdf`)
+
+Build this revision with the `esp32` target and an ESP32 DevKitC with GPIO16
+and GPIO17 available.
+
+```sh
+idf.py set-target esp32
+idf.py build
+```
+
+| Function | ESP32 GPIO or connector |
+| --- | --- |
+| CAN TX → SN65HVD230 D | GPIO1 |
+| CAN RX ← SN65HVD230 R | GPIO3 |
+| Up/down STEP / DIR | GPIO16 / GPIO17 |
+| Left/right STEP / DIR | GPIO0 / GPIO4 |
+| Rotation STEP / DIR | GPIO15 / GPIO2 |
+| J8 SPI SCK / MISO / MOSI | GPIO14 / GPIO12 / GPIO13 |
+| J8 pins 4–8 | GPIO27 / GPIO26 / GPIO25 / GPIO33 / GPIO32 |
+
+The firmware holds STEP outputs low and runs CAN diagnostics at 1 Mbit/s. It
+queues a startup frame with ID `0x123` and payload `11 22 33 44`. Check it on
+the CAN bus. Motor commands and joint telemetry require the external feedback
+hardware, including the device and chip-select mapping for J8. The PCB routes
+three STEP/DIR pairs to DRV8825 drivers.
+
+CAN shares GPIO1 and GPIO3 with UART0. The application console and ESP-IDF
+bootloader logs are disabled for this target. The chip ROM can still use UART0
+during reset and flashing. Check the physical USB-to-UART bridge connection
+to GPIO3 before operating CAN. In the supplied drawing, U2 VCC goes to C4 with
+no visible 3.3 V feed. Verify that connection on the board before CAN testing.
+
+## Legacy ESP32-C3 shoulder PCB
+
+Select the `esp32c3` target for the legacy PCB. To use the motor-control features
+below, enable **LIMB config → Enable motor control for the legacy shoulder PCB**.
+
 This program is responsible for controlling three motors in the arm:
 
 - Shoulder up/down modded continuous servo motor

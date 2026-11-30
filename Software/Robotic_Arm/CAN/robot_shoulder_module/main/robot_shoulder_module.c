@@ -1,22 +1,48 @@
-#include "adc_manager.h"
+#include "sdkconfig.h"
+
 #include "can_driver.h"
-#include "continuous_servo.h"
+#include "driver/gpio.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "limb_utils.h"
+#include "soc/gpio_num.h"
+
+#if CONFIG_LEGACY_MOTOR_CONTROL
+#include "adc_manager.h"
+#include "continuous_servo.h"
 #include "freertos/idf_additions.h"
-#include "freertos/projdefs.h"
 #include "hal/adc_types.h"
 #include "hal/ledc_types.h"
-#include "limb_utils.h"
-#include "portmacro.h"
 #include "potentiometer.h"
-#include "soc/gpio_num.h"
 #include "stepper.h"
+#endif
 
-#define CAN_ONLY_TEST 1
 static const char* const TAG = "Shoulder module";
 
+#if CONFIG_IDF_TARGET_ESP32
+enum {
+  // U1 TX (U0TXD) -> U2 D, U2 R -> U1 RX (U0RXD).
+  CAN_TX_GPIO = GPIO_NUM_1,
+  CAN_RX_GPIO = GPIO_NUM_3,
+  STEPPER_UP_DOWN_DIR_GPIO = GPIO_NUM_17,
+  STEPPER_UP_DOWN_STEP_GPIO = GPIO_NUM_16,
+  STEPPER_LEFT_RIGHT_DIR_GPIO = GPIO_NUM_4,
+  STEPPER_LEFT_RIGHT_STEP_GPIO = GPIO_NUM_0,
+  STEPPER_ROTATION_DIR_GPIO = GPIO_NUM_2,
+  STEPPER_ROTATION_STEP_GPIO = GPIO_NUM_15,
+};
+#elif CONFIG_IDF_TARGET_ESP32C3
+enum {
+  CAN_TX_GPIO = GPIO_NUM_6,
+  CAN_RX_GPIO = GPIO_NUM_5,
+};
+#else
+#error "Select esp32 for revisedShoulder or esp32c3 for the legacy shoulder board"
+#endif
+
+#if CONFIG_LEGACY_MOTOR_CONTROL
 enum {
   // NOTE: All of these should be measured at the maximum and minimum extents of
   // the motor actuations you want to support. These values aren't accurate.
@@ -44,8 +70,6 @@ enum {
   STEPPER_UPPER_ARM_ROTATION_M0_GPIO = GPIO_NUM_NC,
   STEPPER_UPPER_ARM_ROTATION_M1_GPIO = GPIO_NUM_NC,
   STEPPER_UPPER_ARM_ROTATION_M2_GPIO = GPIO_NUM_NC,
-  CAN_TX_GPIO = GPIO_NUM_6,
-  CAN_RX_GPIO = GPIO_NUM_5,
 };
 
 // Motors are hv2060
@@ -490,8 +514,8 @@ static void reenable_can_task([[maybe_unused]] void* pvParameter) {
   }
 }
 
-//Test function to receive CAN messages and log them. This is useful for debugging the CAN bus.
-#if CAN_ONLY_TEST
+#else
+// Test function to receive CAN messages and log them for CAN bus debugging.
 static void can_test_rx_task(void *arg)
 {
     uint32_t can_id = 0;
@@ -586,11 +610,23 @@ static void can_only_test(void)
 #endif
 
 void app_main(void) {
-  #if CAN_ONLY_TEST
-
+  #if !CONFIG_LEGACY_MOTOR_CONTROL
+    #if CONFIG_IDF_TARGET_ESP32
+      // J8 exposes SPI and GPIO. Leave those pins available and keep STEP
+      // low until the external feedback devices are specified.
+      const gpio_num_t stepper_pins[] = {
+          STEPPER_UP_DOWN_STEP_GPIO, STEPPER_UP_DOWN_DIR_GPIO,
+          STEPPER_LEFT_RIGHT_STEP_GPIO, STEPPER_LEFT_RIGHT_DIR_GPIO,
+          STEPPER_ROTATION_STEP_GPIO, STEPPER_ROTATION_DIR_GPIO,
+      };
+      gpio_config_t idle_outputs = {.mode = GPIO_MODE_OUTPUT};
+      for (size_t i = 0; i < LIMB_ARR_LEN(stepper_pins); ++i) {
+        ESP_ERROR_CHECK(gpio_set_level(stepper_pins[i], 0));
+        idle_outputs.pin_bit_mask |= 1ULL << stepper_pins[i];
+      }
+      ESP_ERROR_CHECK(gpio_config(&idle_outputs));
+    #endif
     can_only_test();
-    return;
-
   #else
     // CAN initialization.
     {

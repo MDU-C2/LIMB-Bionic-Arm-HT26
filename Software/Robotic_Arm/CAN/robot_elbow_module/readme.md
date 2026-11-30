@@ -1,5 +1,27 @@
 # Robot elbow node
 
+## Bicep Module V3.0 (`Bicep_Module_V3.0.pdf`)
+
+Build with the `esp32c3` target and leave the legacy motor-control option off.
+
+| Function | ESP32-C3 GPIO |
+| --- | --- |
+| CAN RX / TX on J5 | GPIO0 / GPIO1 |
+| DRV8825 STEP / DIR | GPIO7 / GPIO6 |
+| J6 SPI SCK / SS / MOSI / MISO | GPIO2 / GPIO3 / GPIO4 / GPIO5 |
+
+The firmware holds STEP low and runs CAN diagnostics at 1 Mbit/s. It queues
+a startup frame with ID `0x123` and payload `11 22 33 44`. The DRV8825 uses
+hardware-selected 1/32 microstepping. J6 exposes SPI and the schematic specifies
+no attached device. Motor control and joint telemetry require position
+feedback, and IMU telemetry requires a compatible sensor.
+
+## Legacy ESP32-C3 elbow PCB
+
+For the earlier PCB with an analog potentiometer and I2C IMU, enable **LIMB
+config → Enable motor control for the legacy elbow PCB** to use the functions
+described below. The legacy PCB routes CAN TX to GPIO0 and RX to GPIO1.
+
 This program is responsible for controlling the stepper motor for the elbow and reading from the IMU for the upper arm.
 
 ## Steps for building and flashing the program

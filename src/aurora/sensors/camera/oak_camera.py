@@ -204,7 +204,7 @@ def _configure_pipeline(pipeline, dai, use_depth):
     # The default v3 preset enables expensive post-processing/subpixel work.
     # Keep the RVC2 OAK-D within its live RGB + stereo processing budget.
     stereo.setDefaultProfilePreset(dai.node.StereoDepth.PresetMode.FAST_DENSITY)
-    stereo.setSubpixel(False)
+    stereo.setSubpixel(True)
     stereo.setLeftRightCheck(True)
     left_output.link(stereo.left)
     right_output.link(stereo.right)

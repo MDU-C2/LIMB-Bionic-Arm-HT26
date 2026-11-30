@@ -5,6 +5,7 @@ idf_component_register(
   "."
   REQUIRES
   can_driver
+  esp_driver_gpio
   imu
   stepper
   driver

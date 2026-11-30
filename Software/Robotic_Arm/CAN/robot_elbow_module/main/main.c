@@ -1,5 +1,8 @@
+#include "sdkconfig.h"
+
 #include "adc_manager.h"
 #include "can_driver.h"
+#include "driver/gpio.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -14,15 +17,22 @@
 #include "soc/gpio_num.h"
 #include "stepper.h"
 
-#define CAN_ONLY_TEST 1
 static const char* const TAG = "robot_elbow_module";
 
 enum {
   // CAN configuration
+#if CONFIG_LEGACY_MOTOR_CONTROL
   CAN_TX_PIN = GPIO_NUM_0,
   CAN_RX_PIN = GPIO_NUM_1,
+#else
+  CAN_RX_PIN = GPIO_NUM_0,
+  CAN_TX_PIN = GPIO_NUM_1,
+#endif
   CAN_BAUDRATE = 1000000,
+  STEPPER_ELBOW_DIR_PIN = GPIO_NUM_6,
+  STEPPER_ELBOW_STEP_PIN = GPIO_NUM_7,
 
+#if CONFIG_LEGACY_MOTOR_CONTROL
   // IMU pins.
   IMU_SDA_PIN = GPIO_NUM_3,
   IMU_SCL_PIN = GPIO_NUM_4,
@@ -30,8 +40,6 @@ enum {
   // GPIO pin definitions
   // The enable pin is enabled by default.
   STEPPER_ELBOW_ENABLE_PIN = GPIO_NUM_NC,
-  STEPPER_ELBOW_DIR_PIN = GPIO_NUM_6,
-  STEPPER_ELBOW_STEP_PIN = GPIO_NUM_7,
 
   // ADC channels
   ADC_ELBOW_CHANNEL = ADC_CHANNEL_2,  // GPIO 2
@@ -39,8 +47,10 @@ enum {
   // PWM timers and channels
   PWM_ELBOW_CHANNEL = LEDC_CHANNEL_0,
   PWM_ELBOW_TIMER = LEDC_TIMER_0,
+#endif
 };
 
+#if CONFIG_LEGACY_MOTOR_CONTROL
 // Stepper configurations
 static const stepper_control_config_t s_elbow_stepper_cfg = {
     .step_gpio = STEPPER_ELBOW_STEP_PIN,
@@ -318,7 +328,12 @@ static void stepper_task([[maybe_unused]] void* pvParameter) {
     }
   }
 }
-#if CAN_ONLY_TEST
+#else
+
+enum {
+    CAN_TEST_REQUEST_ID = 0x555,
+    CAN_TEST_REPLY_ID = 0x556,
+};
 
 static void can_test_rx_task(void *arg)
 {
@@ -341,6 +356,15 @@ static void can_test_rx_task(void *arg)
                      "CAN RX | ID=0x%03lX | DLC=%u",
                      (unsigned long)rx_id,
                      (unsigned)rx_len);
+
+            if (rx_id == CAN_TEST_REQUEST_ID && rx_len == CAN_MAX_MESSAGE_SIZE)
+            {
+                err = can_send(CAN_TEST_REPLY_ID, rx_data, rx_len, 0);
+                if (err != ESP_OK)
+                {
+                    ESP_LOGW(TAG, "CAN test reply failed: %s", esp_err_to_name(err));
+                }
+            }
         }
         else
         {
@@ -414,10 +438,18 @@ static void can_only_test(void)
 
 #endif
 void app_main(void) {
-  
-  #if CAN_ONLY_TEST
+  #if !CONFIG_LEGACY_MOTOR_CONTROL
+    // Bicep V3.0 routes the former ADC/I2C pins to J6 (SPI).
+    // Keep STEP low until position feedback for this board is available.
+    ESP_ERROR_CHECK(gpio_set_level(STEPPER_ELBOW_STEP_PIN, 0));
+    ESP_ERROR_CHECK(gpio_set_level(STEPPER_ELBOW_DIR_PIN, 0));
+    const gpio_config_t stepper_pins = {
+        .pin_bit_mask = (1ULL << STEPPER_ELBOW_STEP_PIN) |
+                        (1ULL << STEPPER_ELBOW_DIR_PIN),
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    ESP_ERROR_CHECK(gpio_config(&stepper_pins));
     can_only_test();
-    return;
   #else
     ESP_LOGI(TAG, "Robot elbow module starting...");
   // Initialize CAN.

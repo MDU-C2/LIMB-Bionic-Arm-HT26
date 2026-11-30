@@ -1,5 +1,13 @@
 mainmenu "Robot shoulder module"
     menu "LIMB config"
+        config LEGACY_MOTOR_CONTROL
+            bool "Enable motor control for the legacy shoulder PCB"
+            depends on IDF_TARGET_ESP32C3
+            default n
+            help
+                Select only for the earlier shoulder board with continuous
+                servos and analog potentiometers.
+
         config FORCE_REENABLE_CAN_ON_BUS_OFF
             bool "Force reenable CAN on bus off"
             default n

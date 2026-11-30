@@ -78,15 +78,17 @@ Open **Advanced Tools → DMP / manual joints**. Use this sequence:
    applies to the exported trajectory: 0.5 takes half as long, 2 takes twice as long.
    Actual playback can take longer because of motor speed limits.
 4. **Create synthetic cup trial for DMP** creates a four-second exercise with
-   generated IMU packets and camera angle observations. It contains no video or
+   generated IMU/EMG packets and camera angle observations. It contains no video or
    participant measurements and is explicitly marked synthetic. Choose its
    `trial.json` in **Learn and compare DMP** to practise the future import flow.
 
 A new experiment saves `experiment.json` (provenance, timing, settings and metrics),
 `comparison.png`, `comparison.csv`, `comparison.npz` (source estimates and DMP),
-`model.npz` (weights, basis functions and endpoints), and compatible playback
-files. `angles.npz` and `dmp_rollout_clean.npz` contain unclipped actuator angles;
-`timing.json` preserves the original duration when refitting. Original source
+`model.npz` (weights, basis functions, endpoints, channel names and units), and
+compatible playback files. `angles.npz` contains unclipped actuator angles.
+`dmp_rollout_clean.npz` also contains normalized EMG activation and grip targets
+when the source is a cup trial. `timing.json` preserves the original duration
+when refitting. Original source
 files remain unchanged. The bundled legacy angles have no measured duration and
 use an explicitly reported one-second assumption; invalid legacy rows are reported.
 
@@ -100,18 +102,28 @@ or after that time. Replay consumes the preceding events before extracting the
 selected interval, retaining the integration history and saved calibration.
 
 The import uses the existing offline replay/fusion code without opening hardware.
-All four source channels must be available throughout the chosen interval;
-missing/unreferenced channels, stale inputs or reconnections stop the import.
+All four arm channels plus calibrated EMG activation and a normalized grip target
+must be available throughout the chosen interval. Missing/unreferenced channels,
+stale inputs or reconnections stop the import. A cup trial must contain saved EMG
+rest and strong-grip calibration before it can be fitted.
 Select another continuous interval or repair the recording/calibration rather
 than filling missing angles with zero. The source and derived files are kept
 separate. Resampling and the selected source-time interval are recorded explicitly.
 
-The fourth cup-trial channel is **shoulder rotation proxy**, not validated
+The six-channel cup-trial DMP contains four arm angles in radians, calibrated
+`emg_activation` and `grip_target` in the range 0–1. Raw 4 kHz EMG remains in the
+recording; the DMP receives the replayed, filtered activation on the common
+resampling grid. EMG and grip share the arm movement phase, and grip playback
+uses the existing finger position and speed limits. These normalized signals
+estimate muscle intent and hand closure; they are not measured grip force in
+newtons.
+
+The fourth arm channel is **shoulder rotation proxy**, not validated
 anatomical axial rotation. Comparison plots retain that label. Playback uses the
 existing left CAD convention: shoulder flexion = 90° − estimated flexion,
 rotation = −proxy, with abduction sign applied by the playback joint mapping.
 The preview uses the left CAD model for either recorded arm; it is not a
-side-specific anatomical validation. Grip/EMG is not fitted by this four-joint DMP.
-Reconstruction errors measure agreement with estimated angles, not independent
-physical tracking accuracy or task success. Synthetic exercises cannot establish
+side-specific anatomical validation. Reconstruction errors measure agreement
+with estimated angles and normalized signals, not independent physical tracking
+accuracy, measured force or task success. Synthetic exercises cannot establish
 performance on participant recordings.

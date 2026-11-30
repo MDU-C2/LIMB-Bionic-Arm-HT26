@@ -16,11 +16,13 @@ from aurora.simulation.mimic_simulation import parse_args, run_synthetic_mimic
 from aurora.simulation.model.joint_limits import LEFT_ARM_LIMITS_DEG
 
 
-def target(degrees, state=MimicState.RUNNING):
+def target(degrees, state=MimicState.RUNNING, *, emg=None, grip=None):
     return MimicTarget(
         0.5,
         [math.radians(value) for value in degrees],
         state,
+        emg_activation=emg,
+        grip_target=grip,
     )
 
 
@@ -87,6 +89,19 @@ class MimicRobotAdapterTests(unittest.TestCase):
         for name, value in mapped.items():
             self.assertAlmostEqual(commanded[name], value)
         self.assertEqual(adapter.last_robot_targets, mapped)
+
+    def test_grip_target_closes_the_hand_with_existing_speed_limits(self):
+        arm = AuroraArm()
+        adapter = MimicRobotAdapter()
+        command = target([30.0, 40.0, 15.0, -20.0], emg=0.8, grip=0.75)
+
+        mapped = adapter.apply(arm, command, elapsed_s=0.1, speed_limited=True)
+        self.assertEqual(mapped["grip_target"], 0.75)
+        self.assertGreater(arm.hand.curl, 0.0)
+        self.assertLess(arm.hand.curl, 0.75 * arm.hand.max_curl)
+
+        adapter.apply(arm, command, elapsed_s=0.1, speed_limited=False)
+        self.assertAlmostEqual(arm.hand.curl, 0.75 * arm.hand.max_curl)
 
     def test_rejects_invalid_adapter_inputs(self):
         adapter = MimicRobotAdapter()

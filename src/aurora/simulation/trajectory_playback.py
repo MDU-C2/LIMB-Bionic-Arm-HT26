@@ -1,5 +1,5 @@
 # Christian och Majd
-"""Play a four-joint DMP trajectory on Oscar Ågren's LIMB PyBullet model."""
+"""Play a four-joint DMP trajectory and optional grip on the LIMB PyBullet model."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import argparse
 import contextlib
 import math
 import time
+from itertools import repeat
 from pathlib import Path
 
 import numpy as np
@@ -14,11 +15,18 @@ import pybullet as p
 
 from aurora.paths import RESOURCE_DIRECTORY
 from aurora.recording.common import enable_ctrl_break_as_interrupt
-from aurora.simulation.dmp.trajectory_io import load_dmp_trajectory, resolve_saved_dmp_rollout_path
+from aurora.simulation.dmp.trajectory_io import (
+    load_dmp_signals,
+    load_dmp_trajectory,
+    resolve_saved_dmp_rollout_path,
+)
+from aurora.simulation.interactive.arm_control import URDF_TO_LOGICAL_JOINT
 from aurora.simulation.model.joint_limits import (
     DMP_JOINT_NAMES,
     HARDWARE_JOINT_LIMITS_DEG,
     clamp_dmp_vector,
+    finger_joint_angles_rad,
+    shared_grip_step,
 )
 from aurora.simulation.model.robot_model import JOINT_MAPPING, joint_index, load_left_arm
 
@@ -28,6 +36,7 @@ EXAMPLE_PATH = RESOURCE_DIRECTORY / "examples" / "simulation" / "demo"
 def speed_limited_step_times(
     trajectory: np.ndarray,
     requested_dt: float,
+    grip_trajectory: np.ndarray | None = None,
 ) -> np.ndarray:
     """Return a safe interval for each trajectory sample."""
     step_times = np.full(len(trajectory), requested_dt, dtype=float)
@@ -43,6 +52,17 @@ def speed_limited_step_times(
         step_times[1:] = np.maximum(
             step_times[1:],
             np.abs(differences[:, column]) / speeds,
+        )
+    if grip_trajectory is not None:
+        grip = np.asarray(grip_trajectory, dtype=float)
+        if grip.shape != (len(trajectory),) or not np.all(np.isfinite(grip)):
+            raise ValueError("Grip trajectory must have one finite value per arm sample")
+        if not np.all((0 <= grip) & (grip <= 1)):
+            raise ValueError("Grip trajectory must be normalized between 0 and 1")
+        normalized_speed = shared_grip_step(1.0, 1.0, 1.0)
+        step_times[1:] = np.maximum(
+            step_times[1:],
+            np.abs(np.diff(grip)) / normalized_speed,
         )
     return step_times
 
@@ -99,9 +119,13 @@ def main() -> None:
         rollout_source=args.source,
         prefer_saved_rollout=not args.refit,
     )
+    signals = load_dmp_signals(args.path, rollout_source=args.source)
+    grip_trajectory = signals.get("grip_target")
+    if grip_trajectory is not None and len(grip_trajectory) != len(requested):
+        raise ValueError("Grip trajectory length does not match the DMP arm trajectory")
     dt *= args.duration_scale
     trajectory = clamp_dmp_vector(requested)
-    step_times = speed_limited_step_times(trajectory, dt)
+    step_times = speed_limited_step_times(trajectory, dt, grip_trajectory)
     clipped = int(np.count_nonzero(requested != trajectory))
     print(f"Trajectory: {len(trajectory)} samples, dt={dt:.6f} s; {clipped} values clipped")
     slowed_steps = int(np.count_nonzero(step_times > dt * 1.000001))
@@ -147,6 +171,11 @@ def main() -> None:
             base_orientation=p.getQuaternionFromEuler((math.pi / 2, 0, math.pi / 2)),
         )
         joint_ids = [joint_index(robot, urdf_name) for _, urdf_name, _ in JOINT_MAPPING]
+        logical_to_urdf = {logical: urdf for urdf, logical in URDF_TO_LOGICAL_JOINT.items()}
+        finger_joint_ids = {
+            logical: joint_index(robot, logical_to_urdf[logical])
+            for logical in finger_joint_angles_rad(0.0)
+        }
         wrist_joint = joint_index(robot, "jLeftWrist_rotation")
         for index in range(p.getNumJoints(robot)):
             p.setJointMotorControl2(robot, index, p.POSITION_CONTROL, force=0.0)
@@ -167,13 +196,23 @@ def main() -> None:
         for logical, urdf_name, sign in JOINT_MAPPING:
             print(f"  {logical} -> {urdf_name} (sign {sign:+.0f})")
         while True:
-            for sample, step_time in zip(trajectory, step_times, strict=False):
+            grips = grip_trajectory if grip_trajectory is not None else repeat(None)
+            for sample, step_time, grip_target in zip(
+                trajectory,
+                step_times,
+                grips,
+                strict=False,
+            ):
                 if not p.isConnected():
                     return
                 p.setTimeStep(float(step_time))
                 for column, joint in enumerate(joint_ids):
                     command = float(sample[column] * JOINT_MAPPING[column][2])
                     p.resetJointState(robot, joint, command)
+                if grip_target is not None:
+                    finger_targets = finger_joint_angles_rad(float(grip_target) * 1.5)
+                    for logical, command in finger_targets.items():
+                        p.resetJointState(robot, finger_joint_ids[logical], command)
                 p.stepSimulation()
                 if not args.headless:
                     time.sleep(float(step_time))

@@ -74,6 +74,33 @@ class PhaseDrivenDMPTests(unittest.TestCase):
 
         np.testing.assert_array_equal(slow_target.angles_rad, fast_target.angles_rad)
 
+    def test_six_channel_model_returns_synchronized_emg_and_grip_targets(self):
+        phase = np.linspace(0.0, 1.0, len(self.reference))
+        combined = np.column_stack(
+            (self.reference, np.sin(np.pi * phase) ** 2, phase)
+        )
+        model = fit(
+            [combined],
+            tau=self.tau,
+            dt=self.tau / (len(combined) - 1),
+            n_basis_functions=20,
+            alpha_canonical=4.0,
+            alpha_transformation=25.0,
+            beta_transformation=6.25,
+        )
+        online = PhaseDrivenDMP(model, combined[0], combined[-1], sample_count=101)
+        target = online.update(ProgressState(0.50, 40, 1.0, MimicState.RUNNING))
+
+        np.testing.assert_allclose(target.angles_rad, online.trajectory_rad[50])
+        self.assertAlmostEqual(target.emg_activation, online.trajectory_channels[50, 4])
+        self.assertAlmostEqual(target.grip_target, online.trajectory_channels[50, 5])
+        self.assertGreater(target.emg_activation, 0.5)
+        self.assertGreater(target.grip_target, 0.3)
+
+        holding = online.update(ProgressState(0.50, 40, 0.8, MimicState.HOLDING))
+        self.assertEqual(holding.emg_activation, target.emg_activation)
+        self.assertEqual(holding.grip_target, target.grip_target)
+
     def test_holding_reuses_the_previous_target(self):
         online = self.make_online()
         running = online.update(ProgressState(0.35, 28, 1.0, MimicState.RUNNING))

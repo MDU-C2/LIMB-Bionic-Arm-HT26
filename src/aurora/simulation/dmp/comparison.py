@@ -21,39 +21,64 @@ def comparison_figure(directory, *, duration_scale=None):
     directory = Path(directory)
     report = read_json_object(directory / "experiment.json")
     with np.load(directory / "comparison.npz", allow_pickle=False) as data:
-        time, original, generated = data["time_s"], data["q_demo_rad"], data["q_fit_rad"]
+        time = data["time_s"]
+        if "trajectory_demo" in data and "trajectory_fit" in data:
+            original, generated = data["trajectory_demo"], data["trajectory_fit"]
+        else:
+            original, generated = data["q_demo_rad"], data["q_fit_rad"]
     scale = report["duration_scale"] if duration_scale is None else duration_scale
     if not np.isfinite(scale) or not 0.25 <= scale <= 4:
         raise ValueError("Duration multiplier must be between 0.25 and 4")
-    original, generated = np.rad2deg(original), np.rad2deg(generated)
-    figure = Figure(figsize=(12, 9), constrained_layout=True)
-    axes = figure.subplots(4, 2)
-    labels = [
-        "Elbow flexion",
-        "Shoulder flexion",
-        "Shoulder abduction",
-        "Shoulder internal rotation",
-    ]
-    if report["source_kind"] == "cup_trial":
-        labels[3] = "Shoulder rotation proxy (estimated)"
+    channels = report.get("channel_order", report.get("joint_order"))
+    if not isinstance(channels, list) or len(channels) != original.shape[1]:
+        raise ValueError("DMP channel metadata does not match the comparison trajectory")
+    units = report.get("units", {})
+    if isinstance(units, str):
+        units = dict.fromkeys(channels, units)
+    labels = {
+        "elbow_flexion": "Elbow flexion",
+        "shoulder_flexion": "Shoulder flexion",
+        "shoulder_abduction": "Shoulder abduction",
+        "shoulder_internal_rotation": "Shoulder internal rotation",
+        "shoulder_rotation_proxy": "Shoulder rotation proxy (estimated)",
+        "emg_activation": "Calibrated EMG activation",
+        "grip_target": "Grip target",
+    }
+    figure = Figure(figsize=(12, 2.25 * len(channels)), constrained_layout=True)
+    axes = figure.subplots(len(channels), 2, squeeze=False)
     marker = "SYNTHETIC — " if report.get("synthetic") else ""
     figure.suptitle(
         f"{marker}DMP comparison | duration ×{scale:g}\n"
         "Reconstruction of source estimates; error aligned by movement phase",
         fontsize=13,
     )
-    for i, label in enumerate(labels):
+    for i, channel in enumerate(channels):
+        label = labels.get(channel, channel.replace("_", " ").title())
         left, right = axes[i]
-        left.plot(time, original[:, i], label="Original", color="#326da8", linewidth=1.8)
-        left.plot(time * scale, generated[:, i], label="DMP", color="#df6d25", linestyle="--")
-        left.set(title=label, ylabel="Angle (degrees)")
-        error = generated[:, i] - original[:, i]
+        if units.get(channel, "rad") == "rad":
+            source_values = np.rad2deg(original[:, i])
+            generated_values = np.rad2deg(generated[:, i])
+            y_label, symbol = "Angle (degrees)", "°"
+        else:
+            source_values = 100.0 * original[:, i]
+            generated_values = 100.0 * generated[:, i]
+            y_label, symbol = "Normalized signal (%)", "%"
+        left.plot(time, source_values, label="Original", color="#326da8", linewidth=1.8)
+        left.plot(
+            time * scale,
+            generated_values,
+            label="DMP",
+            color="#df6d25",
+            linestyle="--",
+        )
+        left.set(title=label, ylabel=y_label)
+        error = generated_values - source_values
         rmse = np.sqrt(np.mean(error**2))
         right.plot(time / time[-1], error, color="#a83d56")
         right.axhline(0, color="gray", linewidth=0.6)
         right.set(
-            title=f"RMSE {rmse:.2f}° | maximum {np.max(np.abs(error)):.2f}°",
-            ylabel="DMP − original (degrees)",
+            title=f"RMSE {rmse:.2f}{symbol} | maximum {np.max(np.abs(error)):.2f}{symbol}",
+            ylabel=f"DMP − original ({'degrees' if symbol == '°' else 'percentage points'})",
         )
         for axis in (left, right):
             axis.grid(alpha=0.2)

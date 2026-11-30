@@ -38,6 +38,9 @@ class MimicSimulationResult:
     state: str
     commanded_angles_deg: dict[str, float]
     robot_targets_deg: dict[str, float]
+    emg_activation: float | None
+    grip_target: float | None
+    hand_curl: float
 
 
 def synthetic_mimic_reference(sample_count: int = 121) -> np.ndarray:
@@ -64,10 +67,15 @@ def build_synthetic_mimic_controller(
         name="synthetic Human Mimic reference",
     )
     tau = 1.0
+    phase = np.linspace(0.0, 1.0, len(reference))
+    emg_activation = np.sin(np.pi * phase) ** 2
+    delayed_phase = np.clip((phase - 0.08) / 0.92, 0.0, 1.0)
+    grip_target = np.sin(np.pi * delayed_phase) ** 2
+    dmp_reference = np.column_stack((reference, emg_activation, grip_target))
     model = fit(
-        [reference],
+        [dmp_reference],
         tau=tau,
-        dt=tau / (len(reference) - 1),
+        dt=tau / (len(dmp_reference) - 1),
         n_basis_functions=20,
         alpha_canonical=4.0,
         alpha_transformation=25.0,
@@ -75,7 +83,12 @@ def build_synthetic_mimic_controller(
     )
     return HumanMimicController(
         ProgressTracker(reference),
-        PhaseDrivenDMP(model, reference[0], reference[-1], sample_count=501),
+        PhaseDrivenDMP(
+            model,
+            dmp_reference[0],
+            dmp_reference[-1],
+            sample_count=501,
+        ),
     )
 
 
@@ -169,6 +182,9 @@ def run_synthetic_mimic(
             state=target.state.value,
             commanded_angles_deg=get_angles_deg(arm),
             robot_targets_deg=robot_targets,
+            emg_activation=target.emg_activation,
+            grip_target=target.grip_target,
+            hand_curl=arm.hand.curl,
         )
         print(
             f"Human Mimic simulation: {result.state}, "

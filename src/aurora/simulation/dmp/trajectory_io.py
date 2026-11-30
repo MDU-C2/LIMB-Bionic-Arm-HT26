@@ -97,6 +97,35 @@ def resolve_saved_dmp_rollout_path(
     )
 
 
+def load_dmp_signals(
+    trial_dir: Path,
+    *,
+    rollout_source: Literal["clean", "raw"] = "clean",
+) -> dict[str, np.ndarray]:
+    """Load optional normalized EMG and grip trajectories from a saved rollout."""
+    path = resolve_saved_dmp_rollout_path(trial_dir, rollout_source)
+    if path is None:
+        return {}
+    with np.load(path, allow_pickle=False) as data:
+        present = {name for name in ("emg_activation", "grip_target") if name in data}
+        if not present:
+            return {}
+        if present != {"emg_activation", "grip_target"}:
+            raise KeyError(f"Saved DMP signals are incomplete in {path}: {sorted(present)}")
+        sample_count = len(data["q_gen_rad"]) if "q_gen_rad" in data else None
+        result = {
+            name: np.asarray(data[name], dtype=float).copy()
+            for name in ("emg_activation", "grip_target")
+        }
+    for name, values in result.items():
+        if values.ndim != 1 or (sample_count is not None and len(values) != sample_count):
+            raise ValueError(f"{name} must have one value per DMP sample in {path}")
+        if not np.all(np.isfinite(values)) or not np.all((0 <= values) & (values <= 1)):
+            raise ValueError(f"{name} must contain only normalized values between 0 and 1")
+        values.setflags(write=False)
+    return result
+
+
 def load_dmp_trajectory(
     trial_dir: Path,
     *,

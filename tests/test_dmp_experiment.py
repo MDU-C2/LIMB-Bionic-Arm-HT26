@@ -49,10 +49,14 @@ class DmpExperimentTests(unittest.TestCase):
         self.assertAlmostEqual(report["generated_duration_s"], 6.4)
         self.assertIn("proxy", " ".join(report["warnings"]))
         self.assertEqual(report["joint_order"][-1], "shoulder_rotation_proxy")
+        self.assertEqual(report["signal_order"], ["emg_activation", "grip_target"])
+        self.assertEqual(len(report["channel_order"]), 6)
         with np.load(output / "comparison.npz") as data:
             self.assertAlmostEqual(data["source_time_s"][0], 0.4)
             self.assertAlmostEqual(data["source_time_s"][-1], 3.6)
             self.assertEqual(data["q_demo_rad"].shape, (161, 4))
+            self.assertEqual(data["trajectory_demo"].shape, (161, 6))
+            self.assertTrue(np.all((0 <= data["trajectory_demo"][:, 4:]) & (data["trajectory_demo"][:, 4:] <= 1)))
             expected = actuator_angles(data["q_fit_rad"], report["coordinate_frame"])
             error = np.rad2deg(data["q_fit_rad"] - data["q_demo_rad"])
         actual, dt = load_dmp_trajectory(output)
@@ -65,6 +69,14 @@ class DmpExperimentTests(unittest.TestCase):
         )
         self.assertGreater((output / "comparison.png").stat().st_size, 10000)
         self.assertTrue((output / "model.npz").is_file())
+        with np.load(output / "model.npz") as data:
+            self.assertEqual(data["weights"].shape[0], 6)
+            self.assertEqual(data["channels"].tolist(), report["channel_order"])
+        with np.load(output / "dmp_rollout_clean.npz") as data:
+            self.assertEqual(data["emg_activation"].shape, (161,))
+            self.assertEqual(data["grip_target"].shape, (161,))
+            self.assertTrue(np.all((0 <= data["grip_target"]) & (data["grip_target"] <= 1)))
+        self.assertIn("rmse_percentage_points", report["metrics"]["emg_activation"])
         for path, original in originals.items():
             self.assertEqual(path.read_bytes(), original)
         with self.assertRaises(FileExistsError):
@@ -122,7 +134,15 @@ class DmpExperimentTests(unittest.TestCase):
         # An earlier, continuous portion remains available for explicit selection.
         time, values, _ = load_demonstration(self.source, end=0.8)
         self.assertAlmostEqual(time[-1], 0.8)
-        self.assertEqual(values.shape[1], 4)
+        self.assertEqual(values.shape[1], 6)
+
+    def test_missing_emg_or_strong_grip_calibration_is_rejected(self):
+        path = self.source / "trial.json"
+        data = json.loads(path.read_text())
+        data["calibration"]["emg_reference"] = None
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "strong-grip EMG calibration"):
+            load_demonstration(self.source)
 
     def test_reconnection_invalidates_the_selected_interval(self):
         path = self.source / "ble/packets.jsonl"

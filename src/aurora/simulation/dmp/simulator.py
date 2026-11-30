@@ -8,10 +8,12 @@ import math
 from aurora.sensors.fusion import interactive_control_targets
 from aurora.simulation.interactive.arm_control import (
     AuroraArm,
+    clamp,
     set_elbow,
     set_shoulder,
     step_toward,
 )
+from aurora.simulation.model.joint_limits import shared_grip_step
 
 from .mimic import MIMIC_JOINTS, MimicTarget
 
@@ -26,7 +28,10 @@ def mimic_robot_targets(target: MimicTarget) -> dict[str, float] | None:
         name: math.degrees(float(angle))
         for name, angle in zip(MIMIC_JOINTS, target.angles_rad, strict=True)
     }
-    return interactive_control_targets(human_degrees)
+    result = interactive_control_targets(human_degrees)
+    if result is not None and target.grip_target is not None:
+        result["grip_target"] = target.grip_target
+    return result
 
 
 class MimicRobotAdapter:
@@ -80,5 +85,20 @@ class MimicRobotAdapter:
             x=command(arm.elbow.angle_x, "elbow_x"),
             mode="abs",
         )
+        if target.grip_target is not None:
+            requested_curl = target.grip_target * arm.hand.max_curl
+            difference = requested_curl - arm.hand.curl
+            if speed_limited:
+                maximum_step = shared_grip_step(
+                    difference,
+                    elapsed_s,
+                    arm.hand.max_curl,
+                )
+                difference = clamp(difference, -maximum_step, maximum_step)
+            arm.hand.curl = clamp(
+                arm.hand.curl + difference,
+                arm.hand.min_curl,
+                arm.hand.max_curl,
+            )
         self._last_robot_targets = dict(robot_targets)
         return dict(robot_targets)

@@ -19,6 +19,9 @@ MIMIC_JOINTS: Final = (
     "shoulder_rotation_proxy",
 )
 MIMIC_JOINT_COUNT: Final = len(MIMIC_JOINTS)
+MIMIC_SIGNAL_CHANNELS: Final = ("emg_activation", "grip_target")
+MIMIC_CHANNELS: Final = MIMIC_JOINTS + MIMIC_SIGNAL_CHANNELS
+MIMIC_CHANNEL_COUNT: Final = len(MIMIC_CHANNELS)
 
 
 class MimicState(str, Enum):
@@ -108,6 +111,23 @@ def validate_mimic_joint_count(n_joints: int, *, name: str = "DMP model") -> int
     return result
 
 
+def validate_mimic_model_channel_count(
+    n_channels: int,
+    *,
+    name: str = "DMP model",
+) -> int:
+    """Accept a legacy arm-only model or the arm + EMG + grip contract."""
+    if isinstance(n_channels, bool) or not isinstance(n_channels, Integral):
+        raise ValueError(f"{name} channel count must be an integer")
+    result = int(n_channels)
+    if result not in (MIMIC_JOINT_COUNT, MIMIC_CHANNEL_COUNT):
+        raise ValueError(
+            f"{name} must use either {MIMIC_JOINT_COUNT} legacy arm channels or "
+            f"{MIMIC_CHANNEL_COUNT} channels in the order {MIMIC_CHANNELS}; got {result}"
+        )
+    return result
+
+
 def validate_mimic_trajectory(
     values: ArrayLike,
     *,
@@ -193,19 +213,37 @@ class MimicTarget:
     angles_rad: ArrayLike | None
     state: MimicState | str
     status: str = ""
+    emg_activation: float | None = None
+    grip_target: float | None = None
 
     def __post_init__(self) -> None:
         progress = _unit_interval(self.progress, name="progress")
         state = _state(self.state)
         allow_none = state in {MimicState.WAITING, MimicState.LOST}
         angles = _angles(self.angles_rad, name="angles_rad", allow_none=True)
+        emg_activation = (
+            None
+            if self.emg_activation is None
+            else _unit_interval(self.emg_activation, name="emg_activation")
+        )
+        grip_target = (
+            None
+            if self.grip_target is None
+            else _unit_interval(self.grip_target, name="grip_target")
+        )
         if angles is None and not allow_none:
             raise ValueError(f"{state.value} mimic target requires joint angles")
         if angles is not None and allow_none:
             raise ValueError(f"{state.value} mimic target must not contain joint angles")
+        if allow_none and (emg_activation is not None or grip_target is not None):
+            raise ValueError(f"{state.value} mimic target must not contain EMG or grip signals")
+        if (emg_activation is None) != (grip_target is None):
+            raise ValueError("emg_activation and grip_target must be supplied together")
         if state is MimicState.COMPLETE and progress != 1:
             raise ValueError("complete mimic target must have progress 1")
         object.__setattr__(self, "progress", progress)
         object.__setattr__(self, "angles_rad", angles)
         object.__setattr__(self, "state", state)
         object.__setattr__(self, "status", _text(self.status, name="status", allow_empty=True))
+        object.__setattr__(self, "emg_activation", emg_activation)
+        object.__setattr__(self, "grip_target", grip_target)

@@ -9,10 +9,23 @@ from pathlib import Path
 import numpy as np
 
 from aurora.simulation.dmp.dmp import fit, rollout_simple
-from aurora.simulation.dmp.trajectory_io import load_dmp_trajectory
+from aurora.simulation.dmp.trajectory_io import load_dmp_signals, load_dmp_trajectory
+from aurora.simulation.trajectory_playback import speed_limited_step_times
 
 
 class DmpPlaybackTests(unittest.TestCase):
+    def test_grip_changes_extend_playback_time_to_finger_speed_limit(self):
+        arm = np.zeros((3, 4))
+        step_times = speed_limited_step_times(
+            arm,
+            0.01,
+            np.array([0.0, 0.5, 1.0]),
+        )
+
+        self.assertEqual(step_times[0], 0.01)
+        self.assertGreater(step_times[1], 0.01)
+        self.assertEqual(step_times[1], step_times[2])
+
     def test_duration_changes_preserve_the_fitted_motion_at_the_same_phase(self):
         phase = np.linspace(0, 1, 201)
         demo = (0.4 * np.sin(2 * np.pi * phase) + 0.3 * phase)[:, None]
@@ -75,6 +88,26 @@ class DmpPlaybackTests(unittest.TestCase):
             np.testing.assert_array_equal(actual, expected)
             self.assertEqual(dt, 0.02)
             self.assertEqual(path.read_bytes(), original)
+
+    def test_precomputed_rollout_loads_synchronized_emg_and_grip_signals(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            trajectory = np.arange(80, dtype=float).reshape(20, 4) / 100
+            emg = np.linspace(0, 1, 20)
+            grip = np.linspace(0, 0.8, 20)
+            np.savez(
+                directory / "dmp_rollout_clean.npz",
+                q_gen_rad=trajectory,
+                dt=0.02,
+                emg_activation=emg,
+                grip_target=grip,
+            )
+
+            signals = load_dmp_signals(directory)
+
+            np.testing.assert_array_equal(signals["emg_activation"], emg)
+            np.testing.assert_array_equal(signals["grip_target"], grip)
+            self.assertFalse(signals["grip_target"].flags.writeable)
 
 
 if __name__ == "__main__":

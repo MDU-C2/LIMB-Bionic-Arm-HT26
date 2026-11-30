@@ -72,7 +72,7 @@ class HumanMimicController:
             )
             LOGGER.debug(
                 "human_mimic time_s=%.6f source=%s state=%s progress=%.6f "
-                "confidence=%.6f active_segment=%d target_rad=%s",
+                "confidence=%.6f active_segment=%d target_rad=%s emg=%s grip=%s",
                 sample.time_s,
                 sample.source,
                 target.state.value,
@@ -80,5 +80,7 @@ class HumanMimicController:
                 progress.confidence,
                 progress.active_segment,
                 target_angles,
+                target.emg_activation,
+                target.grip_target,
             )
         return target

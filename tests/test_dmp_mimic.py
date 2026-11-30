@@ -9,12 +9,14 @@ import numpy as np
 
 from aurora.simulation.dmp.experiment import LIVE_CHANNELS
 from aurora.simulation.dmp.mimic import (
+    MIMIC_CHANNELS,
     MIMIC_JOINTS,
     HumanMotionSample,
     MimicState,
     MimicTarget,
     ProgressState,
     validate_mimic_joint_count,
+    validate_mimic_model_channel_count,
     validate_mimic_trajectory,
 )
 
@@ -88,8 +90,15 @@ class MimicStateTests(unittest.TestCase):
                 ProgressState(*arguments)
 
     def test_mimic_target_distinguishes_a_target_from_waiting_or_lost_input(self):
-        target = MimicTarget(0.5, np.arange(4) / 10, MimicState.RUNNING)
+        target = MimicTarget(
+            0.5,
+            np.arange(4) / 10,
+            MimicState.RUNNING,
+            emg_activation=0.7,
+            grip_target=0.6,
+        )
         self.assertFalse(target.angles_rad.flags.writeable)
+        self.assertEqual((target.emg_activation, target.grip_target), (0.7, 0.6))
         self.assertIsNone(MimicTarget(0, None, MimicState.WAITING).angles_rad)
         self.assertIsNone(MimicTarget(0.5, None, MimicState.LOST).angles_rad)
         with self.assertRaisesRegex(ValueError, "requires joint angles"):
@@ -98,6 +107,16 @@ class MimicStateTests(unittest.TestCase):
             MimicTarget(0.5, np.zeros(4), MimicState.LOST)
         with self.assertRaisesRegex(ValueError, "progress 1"):
             MimicTarget(0.9, np.zeros(4), MimicState.COMPLETE)
+        with self.assertRaisesRegex(ValueError, "supplied together"):
+            MimicTarget(0.5, np.zeros(4), MimicState.RUNNING, emg_activation=0.5)
+        with self.assertRaisesRegex(ValueError, "between 0 and 1"):
+            MimicTarget(
+                0.5,
+                np.zeros(4),
+                MimicState.RUNNING,
+                emg_activation=0.5,
+                grip_target=1.1,
+            )
 
 
 class MimicValidationTests(unittest.TestCase):
@@ -123,6 +142,17 @@ class MimicValidationTests(unittest.TestCase):
         for value in (3, 5, 4.0, True):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_mimic_joint_count(value)
+
+    def test_dmp_model_accepts_legacy_arm_or_arm_emg_and_grip_channels(self):
+        self.assertEqual(
+            MIMIC_CHANNELS,
+            MIMIC_JOINTS + ("emg_activation", "grip_target"),
+        )
+        self.assertEqual(validate_mimic_model_channel_count(4), 4)
+        self.assertEqual(validate_mimic_model_channel_count(6), 6)
+        for value in (3, 5, 7, 6.0, True):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_mimic_model_channel_count(value)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import base64
 import csv
 import json
 import math
+import struct
 import warnings
 from pathlib import Path
 
@@ -17,12 +18,14 @@ from aurora.file_utils import file_digest
 from aurora.json_utils import read_json_object, write_json
 from aurora.paths import RESOURCE_DIRECTORY
 from aurora.simulation.dmp.dmp import fit, rollout_simple
-from aurora.simulation.dmp.mimic import MIMIC_JOINTS
+from aurora.simulation.dmp.mimic import MIMIC_CHANNELS, MIMIC_JOINTS, MIMIC_SIGNAL_CHANNELS
 from aurora.simulation.dmp.trajectory_io import load_angles_demo
 from aurora.time_utils import utc_now
 
 JOINTS = ("elbow_flexion", "shoulder_flexion", "shoulder_abduction", "shoulder_internal_rotation")
 LIVE_CHANNELS = MIMIC_JOINTS
+DMP_CHANNELS = MIMIC_CHANNELS
+SIGNAL_CHANNELS = MIMIC_SIGNAL_CHANNELS
 DEFAULT_EXAMPLE = RESOURCE_DIRECTORY / "examples/simulation/demo"
 
 
@@ -71,6 +74,8 @@ def load_demonstration(source: Path, *, start=0.0, end=0.0, sample_hz=50.0):
             if timing.exists()
             else "Legacy angles normalized to one second",
             "source_sha256": {p.name: file_digest(p) for p in paths},
+            "source_channels": list(JOINTS),
+            "channel_units": {name: "rad" for name in JOINTS},
             "warnings": [str(item.message) for item in input_warnings]
             + (
                 []
@@ -89,6 +94,27 @@ def _load_cup(directory, start, end, sample_hz):
         raise ValueError("Choose a completed cup trial; review or repeat incomplete captures first")
     if manifest.get("test_type") == "subject_reference":
         raise ValueError("Choose a movement trial, not a calibration reference")
+    calibration = manifest.get("calibration")
+    if not isinstance(calibration, dict):
+        raise ValueError("Cup trial has no saved sensor calibration")
+    required_emg = {
+        "emg_baseline_adc": calibration.get("emg_baseline_adc"),
+        "emg_reference": calibration.get("emg_reference"),
+        "emg_period": calibration.get("emg_period"),
+    }
+    invalid_emg = [
+        name
+        for name, value in required_emg.items()
+        if isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(float(value))
+        or (name != "emg_baseline_adc" and float(value) <= 0)
+    ]
+    if invalid_emg:
+        raise ValueError(
+            "Cup trial needs completed rest and strong-grip EMG calibration; invalid: "
+            + ", ".join(invalid_emg)
+        )
     duration = float(manifest["duration_seconds"])
     stop = end or duration
     if not math.isfinite(duration) or not start < stop <= duration:
@@ -112,8 +138,10 @@ def _load_cup(directory, start, end, sample_hz):
                 "Choose a longer interval: at least 26 samples are required; increase sample rate or interval length"
             )
         time = np.linspace(start, stop, count)
-        rows = []
+        angle_rows = []
+        signal_rows = []
         body_references = set()
+        grip_sources = set()
         for stamp in time:
             state = replay.advance_to(float(stamp))
             angles = state.angles or {}
@@ -130,15 +158,28 @@ def _load_cup(directory, start, end, sample_hz):
             values = [angles[name] for name in LIVE_CHANNELS]
             if not np.isfinite(values).all():
                 raise ValueError(f"Non-finite angles at {stamp:.3f}s")
-            rows.append(values)
+            signals = (state.emg_activation, state.hand_curl)
+            if any(value is None for value in signals):
+                raise ValueError(
+                    f"Unavailable EMG activation or grip target at {stamp:.3f}s. "
+                    "Choose an interval with continuous calibrated EMG."
+                )
+            signal_values = np.asarray(signals, dtype=float)
+            if not np.isfinite(signal_values).all() or not np.all(
+                (0 <= signal_values) & (signal_values <= 1)
+            ):
+                raise ValueError(f"Invalid normalized EMG/grip values at {stamp:.3f}s")
+            angle_rows.append(values)
+            signal_rows.append(signal_values)
             body_references.add(state.body_reference)
+            grip_sources.add(state.grip_source)
     finally:
         replay.close()
     if hashes != {p.relative_to(directory).as_posix(): file_digest(p) for p in paths}:
         raise ValueError("Recording changed during import; finish recording before fitting")
     return (
         time,
-        np.deg2rad(rows),
+        np.column_stack((np.deg2rad(angle_rows), np.asarray(signal_rows))),
         {
             "source_kind": "cup_trial",
             "synthetic": manifest.get("synthetic", False),
@@ -148,10 +189,16 @@ def _load_cup(directory, start, end, sample_hz):
             "side": manifest["side"],
             "pace_condition": manifest.get("pace_condition"),
             "body_references": sorted(body_references),
-            "source_channels": list(LIVE_CHANNELS),
+            "source_channels": list(DMP_CHANNELS),
+            "channel_units": {
+                **{name: "rad" for name in LIVE_CHANNELS},
+                **{name: "normalized_0_1" for name in SIGNAL_CHANNELS},
+            },
+            "grip_sources": sorted(grip_sources),
             "warnings": [
                 "Fourth channel is a shoulder rotation proxy, not validated anatomical axial rotation.",
                 "Reproduction error compares estimated angles; it is not physical tracking accuracy.",
+                "EMG activation and grip target are normalized 0-1 signals, not measured force in newtons.",
             ]
             + (
                 ["Shoulder estimate assumes a stationary trunk during part of this interval."]
@@ -190,26 +237,34 @@ def run_experiment(
     generated = rollout_simple(
         model, original[0], original[-1], tau * duration_scale, dt * duration_scale
     )
-    error = np.rad2deg(generated - original)
     source_joints = LIVE_CHANNELS if metadata["source_kind"] == "cup_trial" else JOINTS
-    metrics = {
-        name: {
-            "rmse_deg": float(np.sqrt(np.mean(error[:, i] ** 2))),
-            "max_abs_error_deg": float(np.max(np.abs(error[:, i]))),
-            "endpoint_error_deg": float(error[-1, i]),
+    source_channels = tuple(metadata.get("source_channels", source_joints))
+    metrics = {}
+    for index, name in enumerate(source_channels):
+        difference = generated[:, index] - original[:, index]
+        if index < len(source_joints):
+            difference = np.rad2deg(difference)
+            suffix = "deg"
+        else:
+            difference = 100.0 * difference
+            suffix = "percentage_points"
+        metrics[name] = {
+            f"rmse_{suffix}": float(np.sqrt(np.mean(difference**2))),
+            f"max_abs_error_{suffix}": float(np.max(np.abs(difference))),
+            f"endpoint_error_{suffix}": float(difference[-1]),
         }
-        for i, name in enumerate(source_joints)
-    }
     output.mkdir(parents=True, exist_ok=False)
     report = {
-        "format_version": 1,
+        "format_version": 2,
         "status": "running",
         "created_utc": utc_now(),
         "source": str(source),
         **metadata,
         "joint_order": list(source_joints),
+        "signal_order": list(source_channels[len(source_joints) :]),
+        "channel_order": list(source_channels),
         "playback_joint_order": list(JOINTS),
-        "units": "rad",
+        "units": metadata.get("channel_units", {name: "rad" for name in source_channels}),
         "samples": len(time),
         "crop_start_s": float(time[0]),
         "crop_end_s": float(time[-1]),
@@ -235,7 +290,10 @@ def run_experiment(
         "playback_mapping": "left CAD actuator convention; shoulder flexion=90-human, rotation=-proxy"
         if metadata["source_kind"] == "cup_trial"
         else "Prepared actuator angles; unchanged",
-        "playback_note": "Position/speed limits apply in the simulator; exported angles are unclipped.",
+        "playback_note": (
+            "Position/speed limits apply in the simulator; exported angles are unclipped. "
+            "Grip playback is limited to 0-1 and uses the existing finger speed limits."
+        ),
     }
     write_json(output / "experiment.json", report)
     try:
@@ -244,11 +302,13 @@ def run_experiment(
             output / "comparison.npz",
             time_s=relative,
             source_time_s=time,
-            q_demo_rad=original,
-            q_fit_rad=generated,
+            q_demo_rad=original[:, :4],
+            q_fit_rad=generated[:, :4],
+            trajectory_demo=original,
+            trajectory_fit=generated,
         )
-        robot_original = actuator_angles(original, metadata["coordinate_frame"])
-        robot_generated = actuator_angles(generated, metadata["coordinate_frame"])
+        robot_original = actuator_angles(original[:, :4], metadata["coordinate_frame"])
+        robot_generated = actuator_angles(generated[:, :4], metadata["coordinate_frame"])
         np.savez(
             output / "angles.npz",
             elbow_rad=robot_original[:, 0],
@@ -257,9 +317,13 @@ def run_experiment(
         write_json(
             output / "timing.json", {"duration_seconds": tau, "synthetic": metadata["synthetic"]}
         )
-        np.savez(
-            output / "dmp_rollout_clean.npz", q_gen_rad=robot_generated, dt=dt * duration_scale
-        )
+        rollout_values = {"q_gen_rad": robot_generated, "dt": dt * duration_scale}
+        if generated.shape[1] == len(DMP_CHANNELS):
+            rollout_values.update(
+                emg_activation=np.clip(generated[:, 4], 0.0, 1.0),
+                grip_target=np.clip(generated[:, 5], 0.0, 1.0),
+            )
+        np.savez(output / "dmp_rollout_clean.npz", **rollout_values)
         np.savez(
             output / "model.npz",
             weights=model.weights,
@@ -267,12 +331,18 @@ def run_experiment(
             widths=model.widths,
             q0=original[0],
             goal=original[-1],
+            channels=np.asarray(source_channels),
+            units=np.asarray([report["units"][name] for name in source_channels]),
         )
         with (output / "comparison.csv").open("w", newline="", encoding="utf-8") as stream:
             writer = csv.writer(stream)
             writer.writerow(
                 ["source_time_s", "original_time_s", "dmp_time_s"]
-                + [f"{name}_{kind}_rad" for name in source_joints for kind in ("original", "dmp")]
+                + [
+                    f"{name}_{kind}_{'rad' if index < len(source_joints) else 'normalized'}"
+                    for index, name in enumerate(source_channels)
+                    for kind in ("original", "dmp")
+                ]
             )
             for i, stamp in enumerate(relative):
                 writer.writerow(
@@ -311,7 +381,7 @@ def run_experiment(
 
 def make_synthetic_trial(output):
     """Create explicitly synthetic packets/observations in the real replay format."""
-    from aurora.sensors.ble_protocol import HIGH_RATE_IMU_PACKET
+    from aurora.sensors.ble_protocol import HIGH_RATE_EMG_HEADER, HIGH_RATE_IMU_PACKET
 
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -322,6 +392,11 @@ def make_synthetic_trial(output):
         "imu_tilt_offsets": {"shoulder": 0, "wrist": 0},
         "imu_gyro_bias_z": {"shoulder": 0, "wrist": 0},
         "imu_twist_bias_dps": {role: [0, 0, 0] for role in ("shoulder", "wrist")},
+        "emg_baseline_adc": 2048,
+        "emg_rest": 2.0,
+        "emg_reference": 80.0,
+        "emg_strong": 84.0,
+        "emg_period": 0.00025,
     }
     write_json(
         output / "trial.json",
@@ -355,8 +430,38 @@ def make_synthetic_trial(output):
                 )
                 + "\n"
             )
+            bump = math.sin(math.pi * index / 400) ** 2
+            amplitude = 4.0 + 120.0 * bump
+            emg_samples = [
+                max(
+                    0,
+                    min(
+                        4095,
+                        round(
+                            2048
+                            + amplitude
+                            * math.sin(
+                                2 * math.pi * 100 * (index * 0.01 + sample * 0.00025)
+                            )
+                        ),
+                    ),
+                )
+                for sample in range(40)
+            ]
+            emg_packet = HIGH_RATE_EMG_HEADER.pack(0x101, index, stamp, 250, 40, 0)
+            emg_packet += struct.pack("<40H", *emg_samples)
+            stream.write(
+                json.dumps(
+                    {
+                        "host_monotonic_ns": origin + index * 10_000_000,
+                        "sensor": "emg",
+                        "connection_generation": 0,
+                        "data_base64": base64.b64encode(emg_packet).decode(),
+                    }
+                )
+                + "\n"
+            )
             if index % 4 == 0:
-                bump = math.sin(math.pi * index / 400) ** 2
                 observations.append(
                     {
                         "host_monotonic_ns": origin + index * 10_000_000,

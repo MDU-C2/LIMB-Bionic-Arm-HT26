@@ -3,6 +3,9 @@ idf_component_register(
   "src/servo.c"
   REQUIRES
   driver
+  esp_driver_ledc
   limb_utils
+  PRIV_REQUIRES
+  esp_driver_gpio
   INCLUDE_DIRS
   "include")

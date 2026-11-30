@@ -16,7 +16,7 @@ BITRATE = 1_000_000
 REQUEST_ID = 0x555
 REPLY_ID = 0x556
 FRAME = struct.Struct("=IB3x8s")  # Linux struct can_frame
-STANDARD_DATA_MASK = 0xE00007FF  # Match all 11 ID bits plus EFF, RTR, and ERR.
+STANDARD_DATA_MASK = 0xC00007FF  # Match the 11 ID bits plus EFF and RTR. ERR selects the error-frame filter list.
 ERROR_COUNTERS = ("re-started", "bus-errors", "error-warn", "error-pass", "bus-off")
 
 

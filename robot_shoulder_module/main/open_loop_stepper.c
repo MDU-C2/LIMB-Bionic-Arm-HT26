@@ -27,7 +27,9 @@ enum {
 typedef struct {
   JointAngle target_angle;
   AngularVelocity speed;
+  uint32_t stop_token;
   bool stop_requested;
+  bool stop_confirmation_pending;
   bool rearm_requested;
 } OpenLoopCommand;
 
@@ -47,6 +49,7 @@ typedef struct {
   AngularVelocity encoder_velocity;
   float fractional_steps;
   bool disabled;
+  bool step_output_disabled;
   bool restartable;
 } OpenLoopAxis;
 
@@ -133,14 +136,17 @@ void open_loop_stepper_set_target(ShoulderAxis index, JointAngle angle,
   s_commands[index].target_angle = angle;
   s_commands[index].speed = speed;
   s_commands[index].stop_requested = false;
+  s_commands[index].stop_confirmation_pending = false;
   s_commands[index].rearm_requested = true;
   portEXIT_CRITICAL(&s_command_lock);
 }
 
 // Ask the motor task to stop this axis and discard future motion commands.
-void open_loop_stepper_request_stop(ShoulderAxis index) {
+void open_loop_stepper_request_stop(ShoulderAxis index, uint32_t token) {
   portENTER_CRITICAL(&s_command_lock);
+  s_commands[index].stop_token = token;
   s_commands[index].stop_requested = true;
+  s_commands[index].stop_confirmation_pending = true;
   s_commands[index].rearm_requested = false;
   portEXIT_CRITICAL(&s_command_lock);
 }
@@ -178,7 +184,9 @@ static void disable_axis(OpenLoopAxis* axis, esp_err_t reason) {
     // TX may finish between the SDK's checks for running and idle states.
     stop_error = rmt_disable(axis->tx);
   }
+  axis->step_output_disabled = stop_error == ESP_OK;
   if (stop_error != ESP_OK) {
+    axis->restartable = false;
     ESP_LOGE(TAG, "Could not disable STEP GPIO %d: %s", axis->config->step_gpio,
              esp_err_to_name(stop_error));
     return;
@@ -270,47 +278,54 @@ static esp_err_t start_burst(OpenLoopAxis* axis, int steps) {
 }
 
 // Poll completion without blocking the other axes and apply the latest command.
-void open_loop_stepper_update(ShoulderAxis index) {
+bool open_loop_stepper_update(ShoulderAxis index, uint32_t* stop_token) {
   OpenLoopAxis* axis = &s_axes[index];
   portENTER_CRITICAL(&s_command_lock);
   const OpenLoopCommand command = s_commands[index];
   s_commands[index].rearm_requested = false;
+  s_commands[index].stop_confirmation_pending = false;
   portEXIT_CRITICAL(&s_command_lock);
 
+  if (command.stop_requested) {
+    if (!axis->disabled) {
+      disable_axis(axis, ESP_OK);
+    }
+    if (command.stop_confirmation_pending && axis->step_output_disabled) {
+      *stop_token = command.stop_token;
+      return true;
+    }
+    return false;
+  }
+
   if (axis->disabled) {
-    if (!axis->restartable || !command.rearm_requested ||
-        command.stop_requested) {
-      return;
+    if (!axis->restartable || !command.rearm_requested) {
+      return false;
     }
     esp_err_t err = rmt_enable(axis->tx);
     if (err != ESP_OK) {
       axis->restartable = false;
       ESP_LOGE(TAG, "Could not rearm STEP GPIO %d: %s",
                axis->config->step_gpio, esp_err_to_name(err));
-      return;
+      return false;
     }
     axis->disabled = false;
+    axis->step_output_disabled = false;
     axis->restartable = false;
     axis->encoder_velocity = (AngularVelocity){0.0f};
     axis->fractional_steps = 0.0f;
   }
-  if (command.stop_requested) {
-    disable_axis(axis, ESP_OK);
-    return;
-  }
-
   if (axis->burst_steps != 0) {
     esp_err_t err = rmt_tx_wait_all_done(axis->tx, 0);
     if (err == ESP_ERR_TIMEOUT && xTaskGetTickCount() - axis->burst_start <
                                      pdMS_TO_TICKS(BURST_TIMEOUT_MS)) {
-      return;
+      return false;
     }
     if (err == ESP_OK) {
       err = record_burst(axis, true);
     }
     if (err != ESP_OK) {
       disable_axis(axis, err);
-      return;
+      return false;
     }
   }
 
@@ -321,4 +336,5 @@ void open_loop_stepper_update(ShoulderAxis index) {
       disable_axis(axis, err);
     }
   }
+  return false;
 }

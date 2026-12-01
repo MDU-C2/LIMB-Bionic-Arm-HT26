@@ -38,6 +38,13 @@ not be used with a person attached to the arm.
 | Shoulder left/right | `0x221` | `0x121` | `0x4A3` |
 | Upper-arm rotation | `0x222` | `0x122` | `0x4A1` |
 
+In open-loop mode, shoulder confirms STOP after disabling STEP output.
+The confirmation IDs are `0x3A0` for shoulder up/down, `0x3A1` for shoulder
+left/right, and `0x3A2` for upper-arm rotation. Each confirmation echoes the
+four-byte token from the STOP request. Legacy empty STOP requests use a
+zero token. The live GUI logs matching confirmations or a timeout after
+one second. Elbow still uses an empty STOP request and has no confirmation ID.
+
 Actuation contains two little-endian 32-bit floats: absolute test angle in
 degrees followed by speed in degrees per second. Angle feedback contains one
 little-endian 32-bit float. CAN runs at 1 Mbit/s.

@@ -3,6 +3,7 @@ Python 3 + Tkinter; python-can only required for live SocketCAN on Jetson.
 """
 import argparse
 import math
+import secrets
 import struct
 import time
 import tkinter as tk
@@ -18,6 +19,9 @@ AXES = {
 
 MAX_ABS_TARGET_DEG = 10.0
 MAX_STEP_DEG = 5.0
+STOP_ACK_TIMEOUT_S = 1.0
+SHOULDER_STOP_ACK_IDS = {0x3A0: 'updown', 0x3A1: 'leftright', 0x3A2: 'upper'}
+SHOULDER_AXES = frozenset(SHOULDER_STOP_ACK_IDS.values())
 
 
 def payload(target, speed):
@@ -54,6 +58,7 @@ def main():
     status = tk.StringVar(value='Select motors. Targets are relative to the boot position (0 deg).')
     log = tk.Text(root, width=86, height=9, state='disabled')
     active = set()
+    pending_stops = {}
     stop_timer = None
     def write(s):
         log.configure(state='normal'); log.insert('end', s+'\n'); log.see('end'); log.configure(state='disabled')
@@ -64,11 +69,23 @@ def main():
     def stop(keys):
         failed = []
         for key in keys:
+            pending_stops.pop(key, None)
+            token = b''
+            if bus and key in SHOULDER_AXES:
+                token = struct.pack('<I', secrets.randbelow(0xFFFFFFFF) + 1)
             try:
-                send(AXES[key][2], b''); active.discard(key)
+                send(AXES[key][2], token)
+                active.discard(key)
+                if token:
+                    pending_stops[key] = (token, time.monotonic() + STOP_ACK_TIMEOUT_S)
             except Exception as exc:
                 failed.append(key); write(f'STOP TX FAILED {key}: {exc}')
-        status.set('STOP requested; not confirmed.' if not failed else 'STOP failed: use physical power cutoff!')
+        if failed:
+            status.set('STOP failed: use physical power cutoff!')
+        elif bus:
+            status.set('STOP sent. See log for shoulder confirmations.')
+        else:
+            status.set('Demo: STOP previewed.')
 
     def auto_stop():
         nonlocal stop_timer
@@ -114,6 +131,7 @@ def main():
             messagebox.showerror('Invalid test', str(exc)); return
         try:
             for key, data in commands:
+                pending_stops.pop(key, None)
                 active.add(key)
                 send(AXES[key][1], data)
         except Exception as exc:
@@ -128,6 +146,13 @@ def main():
                     msg = bus.recv(timeout=0)
                     if msg is None: break
                     if msg.is_extended_id or msg.is_remote_frame or msg.is_error_frame or len(msg.data)!=4: continue
+                    ack_axis = SHOULDER_STOP_ACK_IDS.get(msg.arbitration_id)
+                    if ack_axis is not None:
+                        pending = pending_stops.get(ack_axis)
+                        if pending and msg.data == pending[0]:
+                            del pending_stops[ack_axis]
+                            write(f'STOP confirmed: {AXES[ack_axis][0]} (0x{msg.arbitration_id:03X})')
+                        continue
                     for key, (_, _, _, report) in AXES.items():
                         if msg.arbitration_id==report:
                             value, = struct.unpack('<f', msg.data)
@@ -137,6 +162,11 @@ def main():
                 for key, (_, current, _, _) in fields.items():
                     if key in readings and time.monotonic()-readings[key][1]>1.5:
                         current.set('STALE')
+                now = time.monotonic()
+                for key, (_, deadline) in list(pending_stops.items()):
+                    if now >= deadline:
+                        del pending_stops[key]
+                        write(f'STOP confirmation timed out: {AXES[key][0]}')
             except Exception as exc:
                 write(f'RX error: {exc}'); stop(list(active))
         root.after(100, poll)

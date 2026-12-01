@@ -1,6 +1,7 @@
 #include <inttypes.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "can_driver.h"
 #include "driver/gpio.h"
@@ -181,6 +182,7 @@ typedef struct {
   const stepper_control_config_t* config;
   const stepper_control_handle_t* closed_loop_handle;
   CanMessageId stop_id;
+  CanMessageId stop_ack_id;
   CanMessageId actuation_id;
   CanMessageId status_id;
   const char* name;
@@ -193,6 +195,7 @@ static const ShoulderAxisConfig kShoulderAxes[kShoulderAxisCount] = {
         .config = &kUpDownRotationStepperConfig,
         .closed_loop_handle = &s_up_down_stepper_handle,
         .stop_id = CAN_ID_ROBOT_SHOULDER_UP_DOWN_STOP,
+        .stop_ack_id = CAN_ID_ROBOT_SHOULDER_UP_DOWN_STOP_ACK,
         .actuation_id = CAN_ID_ROBOT_SHOULDER_UP_DOWN_ACTUATION,
         .status_id = CAN_ID_ROBOT_SHOULDER_UP_DOWN_POTENTIOMETER,
         .name = "up/down",
@@ -202,6 +205,7 @@ static const ShoulderAxisConfig kShoulderAxes[kShoulderAxisCount] = {
         .config = &kLeftRightRotationStepperConfig,
         .closed_loop_handle = &s_left_right_stepper_handle,
         .stop_id = CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_STOP,
+        .stop_ack_id = CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_STOP_ACK,
         .actuation_id = CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_ACTUATION,
         .status_id = CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_POTENTIOMETER,
         .name = "left/right",
@@ -211,6 +215,7 @@ static const ShoulderAxisConfig kShoulderAxes[kShoulderAxisCount] = {
         .config = &kUpperArmRotationStepperConfig,
         .closed_loop_handle = &s_upper_arm_rotation_stepper_handle,
         .stop_id = CAN_ID_ROBOT_UPPER_ARM_ROTATION_STOP,
+        .stop_ack_id = CAN_ID_ROBOT_UPPER_ARM_ROTATION_STOP_ACK,
         .actuation_id = CAN_ID_ROBOT_UPPER_ARM_ROTATION_ACTUATION,
         .status_id = CAN_ID_ROBOT_UPPER_ARM_ROTATION_POTENTIOMETER,
         .name = "upper-arm rotation",
@@ -386,7 +391,12 @@ static void can_rx_task([[maybe_unused]] void* arg) {
     const ShoulderAxisConfig* axis = &kShoulderAxes[index];
     if (can_id == axis->stop_id) {
       if (kEnableOpenLoopControl) {
-        open_loop_stepper_request_stop(index);
+        // Echo the token bytes unchanged. Legacy empty STOPs use a zero token.
+        uint32_t stop_token = 0;
+        if (can_buf_len == sizeof(stop_token)) {
+          memcpy(&stop_token, can_buf, sizeof(stop_token));
+        }
+        open_loop_stepper_request_stop(index, stop_token);
       } else {
         stepper_set_estop(*axis->closed_loop_handle, true);
       }
@@ -547,7 +557,17 @@ static void open_loop_motors_task([[maybe_unused]] void* arg) {
   for (;;) {
     xTaskDelayUntil(&current_tick, pdMS_TO_TICKS(OPEN_LOOP_UPDATE_PERIOD_MS));
     for (ShoulderAxis index = kShoulderUpDown; index < kShoulderAxisCount; ++index) {
-      open_loop_stepper_update(index);
+      uint32_t stop_token;
+      if (open_loop_stepper_update(index, &stop_token)) {
+        const ShoulderAxisConfig* axis = &kShoulderAxes[index];
+        const esp_err_t err = can_send(axis->stop_ack_id,
+                                       (const uint8_t*)&stop_token,
+                                       sizeof(stop_token), 0);
+        if (err != ESP_OK) {
+          ESP_LOGW(TAG, "Could not send %s STOP confirmation: %s", axis->name,
+                   esp_err_to_name(err));
+        }
+      }
     }
     for (ShoulderAxis index = kShoulderUpDown; index < kShoulderAxisCount; ++index) {
       const ShoulderAxisConfig* axis = &kShoulderAxes[index];

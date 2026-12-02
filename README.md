@@ -10,10 +10,11 @@ följ checklistan innan motorström kopplas in.
 
 Demon består av:
 
-- `robot_shoulder_module`: encoderfri, långsam up/down-styrning med STOPP-kvitto.
+- `robot_shoulder_module`: encoderfri styrning av axelns tre motorer.
+- `robot_elbow_module`: encoderfri elbow/bicep-styrning med STOPP-kvitto.
 - `robot_hand_motor_module`: handens ESP32-C3-firmware med validerade CAN-kommandon.
-- `motor_test/thumbs_up_demo.py`: förhandsvisning, separata handtester och
-  den kompletta tummen-upp-sekvensen.
+- `motor_test/thumbs_up_demo.py`: förhandsvisning, separata tester och hela
+  motorsekvensen före tummen upp.
 
 Axelkoden är hämtad från `majd-deadreckoning-motor-control`; handens
 kalibrering och koppling är hämtade från `Jonas-AURORA`. All integration och

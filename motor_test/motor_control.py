@@ -20,8 +20,13 @@ AXES = {
 MAX_ABS_TARGET_DEG = 10.0
 MAX_STEP_DEG = 5.0
 STOP_ACK_TIMEOUT_S = 1.0
-SHOULDER_STOP_ACK_IDS = {0x3A0: 'updown', 0x3A1: 'leftright', 0x3A2: 'upper'}
-SHOULDER_AXES = frozenset(SHOULDER_STOP_ACK_IDS.values())
+STOP_ACK_IDS = {
+    0x3A0: 'updown',
+    0x3A1: 'leftright',
+    0x3A2: 'upper',
+    0x3A3: 'elbow',
+}
+CONFIRMED_STOP_AXES = frozenset(STOP_ACK_IDS.values())
 
 
 def payload(target, speed):
@@ -71,7 +76,7 @@ def main():
         for key in keys:
             pending_stops.pop(key, None)
             token = b''
-            if bus and key in SHOULDER_AXES:
+            if bus and key in CONFIRMED_STOP_AXES:
                 token = struct.pack('<I', secrets.randbelow(0xFFFFFFFF) + 1)
             try:
                 send(AXES[key][2], token)
@@ -146,7 +151,7 @@ def main():
                     msg = bus.recv(timeout=0)
                     if msg is None: break
                     if msg.is_extended_id or msg.is_remote_frame or msg.is_error_frame or len(msg.data)!=4: continue
-                    ack_axis = SHOULDER_STOP_ACK_IDS.get(msg.arbitration_id)
+                    ack_axis = STOP_ACK_IDS.get(msg.arbitration_id)
                     if ack_axis is not None:
                         pending = pending_stops.get(ack_axis)
                         if pending and msg.data == pending[0]:

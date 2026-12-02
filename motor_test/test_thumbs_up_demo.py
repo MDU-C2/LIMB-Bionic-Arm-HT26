@@ -2,7 +2,13 @@ import math
 import struct
 import unittest
 
-from thumbs_up_demo import arm_payload, hand_payload, waypoint_targets
+from thumbs_up_demo import (
+    ARM_AXES,
+    arm_payload,
+    build_motion_plan,
+    hand_payload,
+    waypoint_targets,
+)
 
 
 class PayloadTests(unittest.TestCase):
@@ -37,6 +43,28 @@ class WaypointTests(unittest.TestCase):
         points = waypoint_targets(start, 9.9)
         for previous, point in zip([start] + points, points):
             self.assertLessEqual(abs(point - previous), 5.0)
+
+
+class FullArmPlanTests(unittest.TestCase):
+    def test_plan_moves_every_arm_axis_in_safe_order(self):
+        self.assertEqual(
+            build_motion_plan(10.0, 3.0, -3.0, 5.0),
+            [
+                ('updown', [10.0]),
+                ('leftright', [3.0, 0.0]),
+                ('upper', [-3.0, 0.0]),
+                ('elbow', [5.0]),
+            ],
+        )
+
+    def test_every_axis_has_unique_can_ids(self):
+        for index in range(1, 5):
+            ids = [config[index] for config in ARM_AXES.values()]
+            self.assertEqual(len(ids), len(set(ids)))
+
+    def test_plan_rejects_out_of_range_axis(self):
+        with self.assertRaises(ValueError):
+            build_motion_plan(10.0, 3.0, 11.0, 5.0)
 
 
 if __name__ == '__main__':

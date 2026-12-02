@@ -1,116 +1,147 @@
-# Tummen upp-demo – körordning
+# Hela armen + tummen upp – demo utan encoders
 
-Demon gör följande:
+![Rörelsesekvens för demon](demo_sequence.png)
+
+Bilden är en konceptuell förklaring av kodens ordning, inte en mekanisk
+ritning av den riktiga armen.
+
+## Vad demon gör
+
+Programmet kör bara en armmotor i taget:
 
 1. Öppnar handen.
-2. Flyttar endast axeln `updown` långsamt till ett absolut mål från bootläget.
-3. Delar automatiskt en rörelse på 10° i två kommandon: 5° och 10°.
-4. Skickar STOPP till axeln och väntar på ett matchande kvitto på `0x3A0`.
-5. Stänger index-, lång-, ring- och lillfinger medan tummen lämnas öppen.
+2. Lyfter axeln `updown` till standardmålet `+10°`, uppdelat i `+5°` och
+   `+10°`.
+3. Kör `leftright` till `+3°` och tillbaka till `0°`.
+4. Roterar överarmen till `+3°` och tillbaka till `0°`.
+5. Böjer elbow/bicep till `+5°`.
+6. Stoppar varje motor med ett bekräftat STOPP och gör sedan tummen upp.
 
-Axelns vinkel på `0x4A2` är en open-loop-uppskattning från stegpulser, inte en
-fysisk mätning. Om armen kärvar kan programmet därför inte upptäcka den
-verkliga avvikelsen. Ha alltid ett oberoende fysiskt nödstopp.
+Alla fyra stegmotorer kör utan fysiska encoders. Vinkelramarna på CAN är
+endast uppskattningar från skickade stegpulser. Om en motor kärvar vet
+programmet alltså inte armens verkliga position.
 
-## Informationen ni måste kontrollera på hårdvaran
+## Hårda säkerhetsgränser
 
-Kontrollera detta innan live-läge:
+- Absolut testområde: `-10°` till `+10°` från kortets bootläge.
+- Högst `5°` per delkommando.
+- Högst `1°/s`.
+- En armmotor rör sig åt gången.
+- Färsk open-loop-status krävs från samtliga fyra motorer före start.
+- Varje motor måste bekräfta STOPP innan nästa motor startar.
+- Saknad status, timeout eller saknat STOPP-kvitto avbryter hela demon.
 
-- Att axelkortet verkligen är ESP32-kortet med STEP GPIO 19, DIR GPIO 18,
-  CAN TX GPIO 1 och CAN RX GPIO 3.
-- Att handkortet är ESP32-C3 med CAN TX GPIO 6 och CAN RX GPIO 10.
-- Vilket tecken som lyfter armen: `+1°` eller `-1°`. Anta inte riktningen.
-- Att bootläget är ett säkert mekaniskt nolläge med minst 10° fri rörelse i
-  vald riktning.
-- Att handens fem servon är kopplade till GPIO 0–4 och att 0° verkligen är
-  öppen position. Kontrollera fingrarna utan last.
-- Att `can0` kör 1 Mbit/s, har terminering och tar emot färska `0x4A2`-ramar.
-- Att en person står vid den fysiska strömbrytaren under hela provet.
+Kör inte denna firmware med armen monterad på en person. Ha en fysisk
+strömavstängning som inte är beroende av CAN eller Python-programmet.
 
-Kör inte denna encoderfria demo med armen monterad på en person.
+## Information ni måste kontrollera
+
+Innan full demo måste ni veta:
+
+- Vilket tecken, `+` eller `-`, som ger önskad riktning för var och en av de
+  fyra armmotorerna.
+- Att varje bootläge är ett säkert mekaniskt nolläge med minst 10° fri rörelse.
+- Att STEP/DIR-pinnarna stämmer med era kort.
+- Att handen öppnar/stänger åt rätt håll utan att servona når mekaniskt stopp.
+- Att alla tre styrkort syns på samma terminerade CAN-buss vid 1 Mbit/s.
+
+GPIO i den importerade testfirmwaren:
+
+| Motor/kort | STEP | DIR | CAN TX | CAN RX |
+| --- | ---: | ---: | ---: | ---: |
+| Axel up/down | GPIO 19 | GPIO 18 | GPIO 1 | GPIO 3 |
+| Axel left/right | GPIO 0 | GPIO 4 | GPIO 1 | GPIO 3 |
+| Överarmsrotation | GPIO 15 | GPIO 2 | GPIO 1 | GPIO 3 |
+| Elbow ESP32-C3 | GPIO 7 | GPIO 6 | GPIO 1 | GPIO 0 |
+
+Handkortet är ESP32-C3: CAN TX GPIO 6, CAN RX GPIO 10 och finger-servo GPIO
+0–4.
 
 ## 1. Bygg – detta flashar ingenting
 
-Från repots rot:
-
 ```powershell
 cd robot_shoulder_module
+pio run
+cd ..\robot_elbow_module
 pio run
 cd ..\robot_hand_motor_module
 pio run
 ```
 
-Färdiga filer:
+Firmwarefiler:
 
 - `robot_shoulder_module/.pio/build/shoulder_esp32/firmware.bin`
+- `robot_elbow_module/.pio/build/elbow_esp32c3/firmware.bin`
 - `robot_hand_motor_module/.pio/build/hand_esp32c3/firmware.bin`
 
-Ladda bara upp till rätt kort och byt `COMx` mot kortets port:
+Flasha endast till matchande kort och byt `COMx` mot rätt port:
 
 ```powershell
 pio run -t upload --upload-port COMx
 ```
 
-Handen går till logisk minposition/öppen hand när handkortet startar. Håll
-mekanismen fri vid inkoppling och reset.
+Varje reset sätter nuvarande fysiska position till programmets `0°`. Placera
+därför samtliga leder i säkra mittlägen innan korten startas om.
 
 ## 2. Förhandsvisa utan CAN
-
-På datorn/Orin:
 
 ```sh
 cd motor_test
 python3 thumbs_up_demo.py
 ```
 
-Tryck `STARTA TUMMEN UPP`. Loggen visar alla ramar men skickar ingenting.
+Tryck `STARTA HELA DEMON`. Loggen visar ordning, mål och CAN-ramar utan att
+skicka någonting.
 
-## 3. Kontrollera axelriktningen med 1°
-
-Använd det manuella verktyget först:
+## 3. Verifiera varje motor med endast 1°
 
 ```sh
-python3 motor_control.py --live --verified updown
+python3 motor_control.py --live --verified updown leftright upper elbow
 ```
 
-Välj endast `Shoulder up/down`, sätt hastighet `0.5` och mål `+1`. Om armen
-går nedåt, stoppa och prova `-1`. Skriv ned vilket tecken som lyfter. Kontrollera
-att loggen visar `STOP confirmed` när ni stoppar.
+Välj endast en motor åt gången. Använd hastighet `0.5` och mål `+1`. Tryck
+STOPP, kontrollera STOPP-kvittot och prova `-1`. Skriv ned vilket tecken som
+ger önskad riktning för varje motor. Fortsätt inte om någon riktning, GPIO
+eller STOPP-bekräftelse är fel.
 
-## 4. Kontrollera handen separat
+## 4. Verifiera handen separat
 
 ```sh
 python3 thumbs_up_demo.py --live --verified hand
 ```
 
-Använd först `ÖPPNA HAND`, sedan `TESTA TUMMEN UPP`. De knapparna rör inte
-axeln. Avbryt direkt om ett finger går åt fel håll eller når ett mekaniskt stopp.
+Använd först `ÖPPNA HAND`, sedan `TESTA TUMMEN UPP`. Dessa knappar skickar
+inga kommandon till armmotorerna.
 
 ## 5. Kör hela demon
 
-Om positiv riktning lyfter:
+När alla riktningar har verifierats:
 
 ```sh
-python3 thumbs_up_demo.py --live --verified updown hand --up-target 10 --speed 1
+python3 thumbs_up_demo.py --live \
+  --verified updown leftright upper elbow hand \
+  --updown-target 10 \
+  --leftright-target 3 \
+  --upper-target 3 \
+  --elbow-target 5 \
+  --speed 1
 ```
 
-Om negativ riktning lyfter, använd `--up-target -10`. Programmet vägrar mål
-utanför ±10°, hastighet över 1°/s, delsteg över 5°, gammal återkoppling och
-saknat STOPP-kvitto.
+Byt tecken på respektive mål om den fysiska positiva riktningen är fel. Börja
+gärna första kompletta provet med `2°` eller `3°` på samtliga mål.
 
-`STOPP ALLT` skickar STOPP till axel, fingrar och handled. Om CAN eller
-programmet slutar svara ska ni använda den fysiska strömbrytaren.
+`STOPP ALLT` skickar STOPP till alla fyra stegmotorer, fingrarna och
+handleden. Vid CAN- eller programfel ska den fysiska strömbrytaren användas.
 
 ## CAN som används
 
-| Funktion | CAN-ID | Payload |
-| --- | ---: | --- |
-| Axel up/down | `0x220` | `<ff`: mål, hastighet |
-| Axel STOPP | `0x120` | 4-byte slump-token |
-| Axel STOPP-kvitto | `0x3A0` | Samma token |
-| Axel uppskattad vinkel | `0x4A2` | `<f` |
-| Tumme/index/lång/ring/lillfinger | `0x261`–`0x265` | `<ff`: mål, hastighet |
-| Alla fingrar STOPP | `0x161` | Tom payload |
+| Funktion | Actuation | STOPP | Status | STOPP-kvitto |
+| --- | ---: | ---: | ---: | ---: |
+| Axel up/down | `0x220` | `0x120` | `0x4A2` | `0x3A0` |
+| Axel left/right | `0x221` | `0x121` | `0x4A3` | `0x3A1` |
+| Överarmsrotation | `0x222` | `0x122` | `0x4A1` | `0x3A2` |
+| Elbow/bicep | `0x240` | `0x140` | `0x4A0` | `0x3A3` |
 
-Alla flyttal är little-endian 32-bitars IEEE-754 och CAN-hastigheten är
-1 Mbit/s.
+Fingerkommandon använder `0x261`–`0x265` och alla fingrar stoppas med
+`0x161`. Actuation-payload är två little-endian 32-bitars floats: absolut
+vinkel och hastighet.

@@ -88,7 +88,7 @@ def main():
         if failed:
             status.set('STOP failed: use physical power cutoff!')
         elif bus:
-            status.set('STOP sent. See log for shoulder confirmations.')
+            status.set('STOP sent. See log for motor confirmations.')
         else:
             status.set('Demo: STOP previewed.')
 

@@ -100,9 +100,12 @@ python3 motor_control.py --live --verified updown leftright upper elbow
 ```
 
 Välj endast en motor åt gången. Använd hastighet `0.5` och mål `+1`. Tryck
-STOPP, kontrollera STOPP-kvittot och prova `-1`. Skriv ned vilket tecken som
-ger önskad riktning för varje motor. Fortsätt inte om någon riktning, GPIO
-eller STOPP-bekräftelse är fel.
+STOPP och kontrollera STOPP-kvittot. Shoulder-motorerna kan sedan provas med
+`-1`. Oskars RMT-styrning för elbow låser däremot STOPP fram till omstart:
+bryt motorströmmen, för tillbaka leden till referensläget, starta om elbow-
+kortet och prova därefter `-1`. Skriv ned vilket tecken som ger önskad riktning
+för varje motor. Fortsätt inte om någon riktning, GPIO eller STOPP-bekräftelse
+är fel.
 
 ## 4. Verifiera handen separat
 
@@ -132,6 +135,8 @@ gärna första kompletta provet med `2°` eller `3°` på samtliga mål.
 
 `STOPP ALLT` skickar STOPP till alla fyra stegmotorer, fingrarna och
 handleden. Vid CAN- eller programfel ska den fysiska strömbrytaren användas.
+Elbow körs sist bland armmotorerna eftersom dess STOPP förblir låst till nästa
+omstart.
 
 ## CAN som används
 

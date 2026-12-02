@@ -1,19 +1,21 @@
 # Robot elbow node
 
 This program controls the elbow stepper motor and supports optional upper-arm IMU telemetry.
-
-## Encoder-free manual test branch
-
-`kEnableOpenLoopControl` is enabled in `main/main.c`. The elbow boots with its
-current physical position treated as joint `0 deg`, skips SPI encoder startup,
-accepts CAN actuation `0x240`, accepts STOP `0x140`, and publishes its estimated
-angle on `0x4A0`. Targets are limited to +/-10 degrees and speed to 1 degree/s.
-A new explicit actuation command rearms a previous CAN STOP.
-
-This estimate is based on commanded motion and cannot detect a stall or missed
-step. Use only on an unloaded test bench with an independent power cutoff.
+The RMT-based open-loop motor implementation comes from
+`Oskar_Lind_ESP32_Shoulder_motor_control` and is configured for the encoder-free
+`christian-demo` sequence.
 
 ## Steps for building and flashing the program
+
+The demo build uses PlatformIO:
+
+```powershell
+pio run
+pio run -t upload --upload-port COMx
+```
+
+Replace `COMx` with the elbow board's port. Building alone does not flash the
+board. The equivalent ESP-IDF steps are:
 
 The steps for building and flashing the ESP32-C3-Zero with the program are as follows:
 ```sh
@@ -55,6 +57,28 @@ on the 10 ms motor cycle. New feedback resumes CAN joint-angle reporting after a
 A restart is required to rearm the motor after feedback loss. CAN retains the existing
 actuation, stop and joint-angle status messages.
 
+### Open-loop CAN control
+
+`kEnableOpenLoopControl` is set to `true` for `christian-demo`. This mode uses
+the existing CAN connection and starts without the shoulder SPI link or an
+absolute encoder. The physical pose at boot is treated as `0` degrees. The
+firmware accepts targets from -10 to +10 degrees and at most 1 degree per
+second. Confirm that there is safe travel in both directions and that the
+configured 15:1 reduction and 1/32 microstepping match the hardware.
+
+- `0x240` takes the usual two little-endian floats, the absolute joint target
+  in degrees followed by speed in degrees per second. Use positive speed up to
+  1 degree per second in both directions. Invalid values are rejected before
+  they reach the RMT motor controller.
+- `0x140` latches STOP until reboot and echoes an optional four-byte token on
+  `0x3A3`. The in-flight burst can finish, which
+  takes up to about 9 ms of pulse output. The elbow board can retain holding
+  torque after STOP because its driver enable is wired in hardware.
+  Return to the configured reference pose before rebooting.
+- `0x4A0` reports the estimated joint angle in the usual format. The ESP32-C3
+  counts steps from completed RMT bursts. Missed steps or a stall can make
+  this estimate differ from the physical angle.
+
 ### Force reenabling CAN when entering a Bus Off state
 The program can be configured to automatically reenable the CAN bus in case a Bus Off state occurs
 by running `idf.py menuconfig` and checking `LIMB config -> Force reenable CAN on bus off`.
@@ -82,9 +106,9 @@ page](https://www.pololu.com/product/2133).
 
 ## Motor joint and speed limits in CAN actuation messages
 
-The [stepper](/src/esp32/components/stepper/) component will automatically clamp
-the angle and speed to the minimum and maximum limits, so it's safe to
-send any joint angle and speed.
+The CAN handler rejects non-finite values, non-positive speed, targets outside
+-10 to +10 degrees and speed above 1 degree per second. The RMT controller also
+clamps its internal target to the configured open-loop limits.
 
 ## CAN messages
 
@@ -103,6 +127,7 @@ Furthermore, it sends the CAN messages:
 | CAN message name                           | CAN ID |
 | --                                         | --     |
 | `CAN_ID_ROBOT_ELBOW_UP_DOWN_POTENTIOMETER` | 0x4A0  |
+| `CAN_ID_ROBOT_ELBOW_UP_DOWN_STOP_ACK`       | 0x3A3  |
 | `CAN_ID_ROBOT_UPPER_ARM_IMU_GYRO_PITCH`    | 0x5A0  |
 | `CAN_ID_ROBOT_UPPER_ARM_IMU_GYRO_ROLL`     | 0x5A1  |
 | `CAN_ID_ROBOT_UPPER_ARM_IMU_GYRO_YAW`      | 0x5A2  |

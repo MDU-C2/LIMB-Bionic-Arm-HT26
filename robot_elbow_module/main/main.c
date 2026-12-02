@@ -20,11 +20,20 @@
 #include "hal/ledc_types.h"
 #include "imu.h"
 #include "limb_utils.h"
+#include "open_loop_stepper.h"
 #include "portmacro.h"
 #include "soc/gpio_num.h"
 #include "stepper.h"
 
 static const char* const TAG = "robot_elbow_module";
+
+// Set true and rebuild to use CAN commands with counted RMT STEP pulses.
+static const bool kEnableOpenLoopControl = false;
+// Match the starting angle to the physical pose at boot. Verify clearance
+// in both directions before changing these initial bench travel limits.
+static const JointAngle kOpenLoopStartingAngle = {0.0f};
+static const JointAngle kOpenLoopMinAngle = {-5.0f};
+static const JointAngle kOpenLoopMaxAngle = {5.0f};
 
 enum {
   // Elbow V3.0 CAN transceiver connector J5.
@@ -178,15 +187,23 @@ static void can_rx_task([[maybe_unused]] void* pvParameter) {
             deserialize_float(msg_rx, kFromLittleEndian)};
         AngularVelocity target_velocity = {
             deserialize_float(msg_rx + sizeof(float), kFromLittleEndian)};
-        stepper_set_target_angle(s_elbow_stepper_handle, target_angle);
-        stepper_set_target_velocity(s_elbow_stepper_handle, target_velocity);
+        if (kEnableOpenLoopControl) {
+          elbow_open_loop_set_target(target_angle, target_velocity);
+        } else {
+          stepper_set_target_angle(s_elbow_stepper_handle, target_angle);
+          stepper_set_target_velocity(s_elbow_stepper_handle, target_velocity);
+        }
         ESP_LOGI(TAG,
                  "Received elbow actuation: angle=%f degrees, velocity=%f dps",
                  target_angle.degree, target_velocity.dps);
         break;
       }
       case CAN_ID_ROBOT_ELBOW_UP_DOWN_STOP: {
-        stepper_set_estop(s_elbow_stepper_handle, true);
+        if (kEnableOpenLoopControl) {
+          elbow_open_loop_request_stop();
+        } else {
+          stepper_set_estop(s_elbow_stepper_handle, true);
+        }
         ESP_LOGI(TAG, "Received stop command: 0x%" PRIx32, rx_id);
         break;
       }
@@ -379,6 +396,31 @@ static bool read_elbow_encoder_angle(EncoderAngle* angle, TickType_t wait) {
   return true;
 }
 
+// Send either the measured or estimated angle using the existing CAN format.
+static void publish_elbow_angle(JointAngle angle) {
+  float can_angle = htolef(angle.degree);
+  esp_err_t err = can_send(CAN_ID_ROBOT_ELBOW_UP_DOWN_POTENTIOMETER,
+                           (uint8_t*)&can_angle, sizeof(can_angle), 0);
+  static unsigned int can_errors_count = 0;
+  if (err != ESP_OK && can_errors_count++ % 100 == 0) {
+    ESP_LOGW(TAG,
+             "Error sending elbow status over CAN (%s), total error count %u",
+             esp_err_to_name(err), can_errors_count);
+  }
+}
+
+// Run the RMT stepper and report its estimated joint angle every 10 ms.
+static void open_loop_stepper_task([[maybe_unused]] void* arg) {
+  TickType_t last_wake_time = xTaskGetTickCount();
+  for (;;) {
+    xTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(ELBOW_OPEN_LOOP_UPDATE_MS));
+    JointAngle angle;
+    if (elbow_open_loop_update(&angle)) {
+      publish_elbow_angle(angle);
+    }
+  }
+}
+
 static void stepper_task([[maybe_unused]] void* pvParameter) {
   TickType_t last_wake_time = xTaskGetTickCount();
   bool feedback_stop_latched = false;
@@ -419,18 +461,7 @@ static void stepper_task([[maybe_unused]] void* pvParameter) {
     // Keep the existing CAN message ID and publish the current joint angle.
     const JointAngle current_joint_angle =
         to_joint_angle(&s_elbow_stepper_cfg.encoder, current_encoder_angle);
-    float can_angle = htolef(current_joint_angle.degree);
-    esp_err_t err = can_send(CAN_ID_ROBOT_ELBOW_UP_DOWN_POTENTIOMETER,
-                             (uint8_t*)&can_angle, sizeof(can_angle), 0);
-    static unsigned int can_errors_count = 0;
-    if (err != ESP_OK) {
-      if (can_errors_count++ % 100 == 0) {
-        ESP_LOGW(
-            TAG,
-            "Error sending elbow status over CAN: %s, total error count: %u",
-            esp_err_to_name(err), can_errors_count);
-      }
-    }
+    publish_elbow_angle(current_joint_angle);
 
     static uint32_t status_counter = 0;
     enum {
@@ -471,9 +502,8 @@ static void stepper_task([[maybe_unused]] void* pvParameter) {
   }
 }
 
-void app_main(void) {
-  ESP_LOGI(TAG, "Robot elbow module starting...");
-
+// Initialize encoder feedback and the LEDC motor from the first valid angle.
+static bool init_encoder_stepper(void) {
   const Encoder* calibration = &s_elbow_stepper_cfg.encoder;
   const float encoder_ratio = calibration->joint_angle_to_encoder_angle_ratio;
   const bool calibration_valid =
@@ -488,7 +518,7 @@ void app_main(void) {
     ESP_LOGW(TAG, "Elbow motor startup blocked: encoder calibration is missing or invalid");
   }
   if (!init_elbow_feedback_spi() || !calibration_valid) {
-    return;
+    return false;
   }
 
   ESP_LOGI(TAG, "Waiting for initial elbow encoder feedback over SPI");
@@ -502,6 +532,24 @@ void app_main(void) {
     ESP_LOGE(TAG, "Failed to initialize elbow stepper: %s",
              esp_err_to_name(stepper_error));
     abort();
+  }
+  return true;
+}
+
+void app_main(void) {
+  ESP_LOGI(TAG, "Robot elbow module starting...");
+
+  if (kEnableOpenLoopControl) {
+    const esp_err_t err = elbow_open_loop_init(
+        &s_elbow_stepper_cfg, kOpenLoopStartingAngle, kOpenLoopMinAngle, kOpenLoopMaxAngle);
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "Failed to initialize open-loop stepper (%s)", esp_err_to_name(err));
+      return;
+    }
+    ESP_LOGI(TAG, "Open-loop elbow starts at %.2f degrees with limits %.2f to %.2f",
+             kOpenLoopStartingAngle.degree, kOpenLoopMinAngle.degree, kOpenLoopMaxAngle.degree);
+  } else if (!init_encoder_stepper()) {
+    return;
   }
 
   // Initialize CAN.
@@ -617,7 +665,9 @@ void app_main(void) {
 #endif
 
   {
-    BaseType_t err = xTaskCreate(stepper_task, "stepper_task", TASK_STACK_DEPTH,
+    const TaskFunction_t motor_task =
+        kEnableOpenLoopControl ? open_loop_stepper_task : stepper_task;
+    BaseType_t err = xTaskCreate(motor_task, "stepper_task", TASK_STACK_DEPTH,
                                  NULL, TASK_STEPPER_UPDATE_PRIORITY, NULL);
     if (err != pdPASS) {
       ESP_LOGE(TAG, "Failed to create stepper task, err code: %ld", (long)err);

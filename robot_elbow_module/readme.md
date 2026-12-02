@@ -44,6 +44,28 @@ on the 10 ms motor cycle. New feedback resumes CAN joint-angle reporting after a
 A restart is required to rearm the motor after feedback loss. CAN retains the existing
 actuation, stop and joint-angle status messages.
 
+### Open-loop CAN control
+
+Set `kEnableOpenLoopControl` to `true` in [main.c](main/main.c) and rebuild from
+`robot_elbow_module`. This mode uses the existing CAN connection and starts without
+the shoulder SPI link or an absolute encoder. Set `kOpenLoopStartingAngle` to the
+physical joint angle at boot. The initial limits are −5 to +5 degrees. Set
+`kOpenLoopMinAngle` and `kOpenLoopMaxAngle` to match the available travel from your
+reference pose. Confirm the configured 15:1 reduction and 1/32 microstepping match
+the hardware before testing.
+
+- `0x240` takes the usual two little-endian floats, the absolute joint target
+  in degrees followed by speed in degrees per second. Use positive speed
+  in both directions. Zero speed pauses motion. Targets are clamped to
+  the configured limits.
+- `0x140` latches STOP until reboot. The in-flight burst can finish, which
+  takes up to about 9 ms of pulse output. The elbow board can retain holding
+  torque after STOP because its driver enable is wired in hardware.
+  Return to the configured reference pose before rebooting.
+- `0x4A0` reports the estimated joint angle in the usual format. The ESP32-C3
+  counts steps from completed RMT bursts. Missed steps or a stall can make
+  this estimate differ from the physical angle.
+
 ### Force reenabling CAN when entering a Bus Off state
 The program can be configured to automatically reenable the CAN bus in case a Bus Off state occurs
 by running `idf.py menuconfig` and checking `LIMB config -> Force reenable CAN on bus off`.

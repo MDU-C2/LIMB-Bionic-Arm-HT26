@@ -1,5 +1,6 @@
 #include "limb_utils.h"
 
+#include <assert.h>
 #include <endian.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -24,8 +25,8 @@ float bswapf(float float_val) {
   // to an integer before calling bswap32, then memcpy the bytes back to the
   // float variable.
   uint32_t int_representation = 0;
-  _Static_assert(sizeof(float_val) == sizeof(int_representation),
-                 "float is not 32 bits");
+  static_assert(sizeof(float_val) == sizeof(int_representation),
+                "float is not 32 bits");
   memcpy(&int_representation, &float_val, sizeof(int_representation));
   int_representation = bswap32(int_representation);
   memcpy(&float_val, &int_representation, sizeof(float_val));

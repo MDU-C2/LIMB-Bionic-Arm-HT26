@@ -1,11 +1,11 @@
 """AURORA offline preprocessing integration and preview.
 
-Requires the agreed sensor_state.py, filters.py, vision.py alongside this file.
-Does not implement final BLE/camera synchronization, sensor-ID mapping or
-validated per-subject calibration. No camera tracking is recomputed from video.
+Processes recorded camera observations and BLE samples in host monotonic time.
+Per-subject calibration and physical clock alignment must be validated separately.
 """
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 import math
@@ -13,8 +13,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 from filters import EMGConfig, EMGProcessor, IMUConfig, IMUProcessor
-from reconstruct_timestamps import get_trial_start, relative_seconds
-from vision import VisionProcessor
+from reconstruct_timestamps import (
+    ble_timestamp_diagnostics, common_sample_window_ns, describe_timestamps, fusion_duration_ns, get_trial_start,
+    plot_samples, relative_seconds,
+)
+from vision import VisionConfig, VisionProcessor, index_camera_frames
+from sensor_state import CameraState
 
 try:
     import matplotlib.pyplot as plt
@@ -40,17 +44,18 @@ def load_csv(path: Path) -> list[dict]:
         return list(csv.DictReader(stream))
 
 
-def find_trials() -> list[Path]:
-    if not RECORDINGS_DIR.exists():
+def find_trials(recordings: Path | None = None) -> list[Path]:
+    recordings = RECORDINGS_DIR if recordings is None else recordings
+    if not recordings.exists():
         return []
-    return sorted((p.parent.parent for p in RECORDINGS_DIR.rglob("ble/emg.csv")
+    return sorted((p.parent.parent for p in recordings.rglob("ble/emg.csv")
                    if (p.parent / "imu.csv").is_file()), key=str)
 
 
-def _select_trial() -> Path | None:
-    trials = find_trials()
+def _select_trial(recordings: Path | None = None) -> Path | None:
+    trials = find_trials(recordings)
     if not trials:
-        print(f"No recordings found under {RECORDINGS_DIR}")
+        print(f"No recordings found under {recordings or RECORDINGS_DIR}")
         return None
     subjects = sorted({p.parent.name for p in trials})
     print("\nSubjects:")
@@ -80,12 +85,21 @@ def _first_window(rows: list[dict], seconds: float) -> list[dict]:
         return []
     t0 = int(rows[0]["synced_host_monotonic_ns"])
     end = t0 + int(seconds * 1e9)
-    return [r for r in rows if int(r["synced_host_monotonic_ns"]) < end]
+    window = []
+    last = t0 - 1
+    for row in rows:
+        stamp = int(row["synced_host_monotonic_ns"])
+        if stamp >= end:
+            break
+        if stamp > last:
+            window.append(row)
+            last = stamp
+    return window
 
 
-def process_emg(rows: list[dict]):
+def process_emg(rows: list[dict], config: EMGConfig | None = None):
     """Use a provisional first-0.5s baseline only for preview; not for scientific labels."""
-    processor = EMGProcessor(EMGConfig())
+    processor = EMGProcessor(config)
     if not rows:
         return []
     calibration = _first_window(rows, PREVIEW_CALIBRATION_S)
@@ -93,21 +107,25 @@ def process_emg(rows: list[dict]):
         processor.calibrate([float(r["value"]) for r in calibration])
     states = []
     for row in rows:
-        states.append(processor.update(
+        state = processor.update(
             timestamp_ns=int(row["synced_host_monotonic_ns"]),
             raw_adc=float(row["value"]),
-        ))
+        )
+        original_stamp = row.get("original_synced_host_monotonic_ns")
+        if original_stamp:
+            state.original_timestamp_ns = int(original_stamp)
+        states.append(state)
     return states
 
 
-def process_imus(rows: list[dict]):
+def process_imus(rows: list[dict], config: IMUConfig | None = None):
     """Process the two sensor IDs separately (0=forearm, 1=upper arm)."""
     by_sensor: dict[int, list[dict]] = {}
     for row in rows:
         by_sensor.setdefault(int(row["sensor"]), []).append(row)
     results = {}
     for sensor_id, sensor_rows in sorted(by_sensor.items()):
-        processor = IMUProcessor(IMUConfig())
+        processor = IMUProcessor(config)
         calibration = _first_window(sensor_rows, PREVIEW_CALIBRATION_S)
         if calibration:
             processor.calibrate([
@@ -125,16 +143,20 @@ def process_imus(rows: list[dict]):
     return by_sensor, results
 
 
-def process_camera(path: Path):
+def process_camera(path: Path, config: VisionConfig | None = None, *, diagnostics=None):
     if not path.exists():
         return None, []
     recording = json.loads(path.read_text(encoding="utf-8"))
-    processor = VisionProcessor()
+    processor = VisionProcessor(config)
     # No fake open/closed grip reference: grip_closure stays None.
-    return recording, processor.process_recording(recording)
+    states = processor.process_recording(recording)
+    if diagnostics is not None:
+        diagnostics.update(processor.recording_stats)
+    return recording, states
 
 
-def process_trial(trial: Path, save: bool = False):
+def process_trial(trial: Path, save: bool = False, *, vision_config: VisionConfig | None = None,
+                  output_dir: Path | None = None, emg_imu_time_axis: str = "overlap"):
     ble = trial / "ble"
     print(f"\nProcessing {trial.parent.name}/{trial.name}")
     trial_start_ns = get_trial_start(trial)
@@ -144,12 +166,34 @@ def process_trial(trial: Path, save: bool = False):
         row["aligned_time_s"] = relative_seconds(int(row["synced_host_monotonic_ns"]), trial_start_ns)
     emg_states = process_emg(emg_rows)
     imu_raw, imu_states = process_imus(imu_rows)
-    cam_recording, cam_states = process_camera(trial / "camera" / "pose.json")
+    config = vision_config or VisionConfig()
+    camera_diagnostics = {}
+    cam_recording, cam_states = process_camera(
+        trial / "camera" / "pose.json", config, diagnostics=camera_diagnostics,
+    )
+    camera_diagnostics.update(describe_timestamps(
+        [state.timestamp_ns for state in cam_states], trial_start_ns, config.max_tracking_gap_s,
+    ))
+    timing = {"emg": ble_timestamp_diagnostics(emg_rows, trial_start_ns, EMGConfig().max_sample_gap),
+              "camera": camera_diagnostics}
+    for sid, rows in imu_raw.items():
+        timing[f"imu_sensor_{sid}"] = ble_timestamp_diagnostics(
+            rows, trial_start_ns, IMUConfig().max_sample_gap,
+        )
+    streams = [timing.get(name, {}) for name in ("emg", "imu_sensor_0", "imu_sensor_1", "camera")]
+    common_window = None
+    if all(stream.get("samples") for stream in streams):
+        start = max(stream["first_s"] for stream in streams)
+        end = min(stream["last_s"] for stream in streams)
+        if end >= start:
+            common_window = [start, end]
 
     results = {
         "trial": trial, "trial_start_ns": trial_start_ns, "emg_raw": emg_rows, "emg": emg_states,
         "imu_raw": imu_raw, "imu": imu_states,
         "camera_raw": cam_recording, "camera": cam_states,
+        "vision_config": config, "timing": timing, "common_window_s": common_window,
+        "emg_imu_time_axis": emg_imu_time_axis,
     }
     print(f"EMG: {len(emg_states)} samples")
     for sid, states in imu_states.items():
@@ -158,9 +202,20 @@ def process_trial(trial: Path, save: bool = False):
     if cam_states:
         print("Vision arm valid:", sum(x.arm.valid for x in cam_states),
               "| hand tracked:", sum(x.hand.tracking_valid for x in cam_states))
+        if cam_states[0].arm.shoulder_reference is None:
+            if config.shoulder_mode == "limited":
+                print("Vision shoulder reference unavailable. Shoulder position marked unavailable.")
+            elif config.shoulder_mode == "fixed":
+                print("Vision shoulder reference unavailable. Using original position filtering.")
     print("PREVIEW CALIBRATION: first 0.5s, unverified; no valid grip reference")
+    for source, stats in timing.items():
+        if stats["samples"]:
+            print(f"{source}: {stats['first_s']:.3f} to {stats['last_s']:.3f} s | "
+                  f"{stats['duplicates']} duplicates, {stats['out_of_order']} backwards, "
+                  f"{stats['gaps_above_limit']} gaps")
     if save:
-        output_dir = PROCESSED_DIR / trial.relative_to(RECORDINGS_DIR)
+        if output_dir is None:
+            output_dir = PROCESSED_DIR / trial.relative_to(RECORDINGS_DIR)
         save_results(results, output_dir)
         print(f"Saved: {output_dir}")
     return results
@@ -184,20 +239,71 @@ def save_states_csv(path: Path, states: list):
                              else ("" if v is None else v) for k, v in row.items()})
 
 
+def save_event_streams(results: dict, out_dir: Path) -> dict:
+    """Export a trial-relative input stream alongside the complete event log."""
+    streams = {
+        "emg": results["emg"],
+        **{f"imu_sensor_{sid}": states for sid, states in results["imu"].items()},
+        "camera": results["camera"],
+    }
+    streams.setdefault("imu_sensor_0", [])
+    streams.setdefault("imu_sensor_1", [])
+    events = sorted(((state.timestamp_ns, source, state)
+                     for source, states in streams.items() for state in states),
+                    key=lambda event: event[0])
+    origin = results["trial_start_ns"]
+    duration, duration_source = fusion_duration_ns(results["trial"], origin, events[-1][0] if events else origin)
+    window_end = origin + duration
+    valid_times = {source: [] for source in streams}
+    counts = dict.fromkeys(streams, 0)
+    filename = "fusion_events.jsonl"
+    with (out_dir / "preprocessing_events.jsonl").open("w", encoding="utf-8") as full, \
+            (out_dir / filename).open("w", encoding="utf-8") as fusion:
+        for timestamp, source, state in events:
+            event = {"timestamp_ns": timestamp, "source": source, "state": asdict(state)}
+            full.write(json.dumps(event, allow_nan=False) + "\n")
+            if not origin <= timestamp <= window_end:
+                continue
+            valid = (state.arm.valid or state.hand.tracking_valid) if isinstance(state, CameraState) else state.valid
+            counts[source] += 1
+            if valid:
+                valid_times[source].append(timestamp)
+            event.update(time_s=relative_seconds(timestamp, origin), valid=valid)
+            fusion.write(json.dumps(event, allow_nan=False) + "\n")
+
+    timing = results.get("timing", {})
+    limits = {"emg": EMGConfig().max_sample_gap,
+              "camera": results.get("vision_config", VisionConfig()).max_tracking_gap_s}
+    coverage = {}
+    for source, timestamps in valid_times.items():
+        limit = limits.get(source, IMUConfig().max_sample_gap)
+        stats = describe_timestamps(timestamps, origin, limit)
+        coverage[source] = {
+            "events_in_window": counts[source],
+            "valid_samples": stats["samples"],
+            "first_valid_s": stats["first_s"],
+            "last_valid_s": stats["last_s"],
+            "gaps_above_limit": stats["gaps_above_limit"],
+            "largest_gap_s": stats["largest_gap_s"],
+            "gap_limit_s": stats["gap_limit_s"],
+            "median_receipt_minus_sample_s": timing.get(source, {}).get("median_receipt_minus_sample_s"),
+        }
+    return {
+        "events_file": filename,
+        "window_s": [0.0, duration / 1e9],
+        "window_source": duration_source,
+        "physical_sync_verified": False,
+        "streams": coverage,
+    }
+
+
 def save_results(results: dict, out_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
     save_states_csv(out_dir / "emg_processed.csv", results["emg"])
     for sid, states in results["imu"].items():
         save_states_csv(out_dir / f"imu_sensor_{sid}_processed.csv", states)
     save_states_csv(out_dir / "camera_processed.csv", results["camera"])
-    with (out_dir / "preprocessing_events.jsonl").open("w", encoding="utf-8") as stream:
-        events = [(s.timestamp_ns, "emg", s) for s in results["emg"]]
-        for sid, states in results["imu"].items():
-            events += [(s.timestamp_ns, f"imu_sensor_{sid}", s) for s in states]
-        events += [(s.timestamp_ns, "camera", s) for s in results["camera"]]
-        for t, source, state in sorted(events, key=lambda x: x[0]):
-            stream.write(json.dumps({"timestamp_ns": t, "source": source,
-                                     "state": asdict(state)}, allow_nan=False) + "\n")
+    fusion_input = save_event_streams(results, out_dir)
     summary = {
         "subject": results["trial"].parent.name,
         "trial": results["trial"].name,
@@ -206,6 +312,18 @@ def save_results(results: dict, out_dir: Path):
         "camera_observations": len(results["camera"]),
         "camera_valid_arm": sum(s.arm.valid for s in results["camera"]),
         "camera_valid_hand": sum(s.hand.tracking_valid for s in results["camera"]),
+        "vision_config": asdict(results.get("vision_config", VisionConfig())),
+        "camera_shoulder_reference_m": results["camera"][0].arm.shoulder_reference if results["camera"] else None,
+        "camera_shoulder_rejected": sum(s.arm.shoulder_rejected for s in results["camera"]),
+        "camera_shoulder_substituted": sum(s.arm.shoulder_substituted for s in results["camera"]),
+        "camera_shoulder_bounded": sum(s.arm.shoulder_bounded for s in results["camera"]),
+        "camera_elbow_angles_from_substituted_shoulder": sum(
+            s.arm.elbow_angle_source == "substituted_shoulder" for s in results["camera"]
+        ),
+        "trial_start_ns": results.get("trial_start_ns"),
+        "timing": results.get("timing", {}),
+        "fusion_input": fusion_input,
+        "common_window_s_before_internal_gaps": results.get("common_window_s"),
         "calibration_note": "First 0.5s preview baseline/gyro bias, not verified stationary/resting",
         "synchronization_note": "Common host time origin; physical sensor alignment and timing accuracy not validated",
         "imu_mapping_note": "Sensor 0=forearm, sensor 1=upper arm; orientation frame alignment still uncalibrated",
@@ -230,18 +348,42 @@ def plot_emg_imu(results: dict, show: bool = True, save_to: Path | None = None):
     ids = sorted(imu_raw)
     if not raw and not ids:
         return
-    origin = results["trial_start_ns"]
-    # Keep old raw vs processed preview, for BOTH IMUs.
+    trial_start = results["trial_start_ns"]
+    origin = trial_start
+    window_s = None
+    title = None
+    xlabel = "Time from trial start [s]"
+    if results.get("emg_imu_time_axis", "overlap") == "overlap":
+        if {0, 1}.issubset(ids):
+            window_ns = common_sample_window_ns(results["emg"], *(results["imu"][sid] for sid in ids))
+        else:
+            window_ns = None
+        if window_ns is not None:
+            origin, end = window_ns
+            window_s = (0.0, relative_seconds(end, origin))
+            xlabel = "Time from common EMG/IMU start [s]"
+            first = relative_seconds(origin, trial_start)
+            last = relative_seconds(end, trial_start)
+            title = f"Common timestamp interval · trial time {first:+.3f} to {last:+.3f} s"
+        else:
+            title = "No common EMG and both-IMU interval · showing trial time"
+
+    def plot_series(ax, times, values, **kwargs):
+        plot_samples(ax, times, values, window_s=window_s, **kwargs)
+
     nrows = 2 + 4 * len(ids)
     fig, axes = plt.subplots(nrows, 1, figsize=(14, max(6, 2.0 * nrows)), sharex=True, squeeze=False)
     axes = [a[0] for a in axes]
     if raw:
         t = _sec([int(r["synced_host_monotonic_ns"]) for r in raw], origin)
-        axes[0].plot(t, [float(r["value"]) for r in raw], linewidth=0.6)
+        gap = EMGConfig().max_sample_gap
+        plot_series(axes[0], t, [float(r["value"]) for r in raw], max_gap_s=gap, linewidth=0.6)
         axes[0].set_title("EMG raw ADC")
-        valid = [(s.timestamp_ns, s.activity) for s in results["emg"] if s.activity is not None]
-        if valid:
-            axes[1].plot(_sec([x[0] for x in valid], origin), [x[1] for x in valid])
+        states = results["emg"]
+        plot_series(
+            axes[1], _sec([s.timestamp_ns for s in states], origin),
+            [s.activity if s.activity is not None else math.nan for s in states], max_gap_s=gap,
+        )
         axes[1].set_title("EMG processed activity (provisional baseline)")
     axisnames = 'xyz'
     for i, sid in enumerate(ids):
@@ -251,10 +393,10 @@ def plot_emg_imu(results: dict, show: bool = True, save_to: Path | None = None):
         tf = _sec([s.timestamp_ns for s in states], origin)
         base = 2 + i * 4
         for j, axis in enumerate(axisnames):
-            axes[base].plot(t, [float(r[f"accel_{axis}"]) for r in rows], label=axis)
-            axes[base+1].plot(tf, [s.accel[j] if s.accel is not None else math.nan for s in states], label=axis)
-            axes[base+2].plot(t, [float(r[f"gyro_{axis}"]) for r in rows], label=axis)
-            axes[base+3].plot(tf, [s.gyro[j] if s.gyro is not None else math.nan for s in states], label=axis)
+            plot_series(axes[base], t, [float(r[f"accel_{axis}"]) for r in rows], label=axis, max_gap_s=IMUConfig().max_sample_gap)
+            plot_series(axes[base+1], tf, [s.accel[j] if s.accel is not None else math.nan for s in states], label=axis, max_gap_s=IMUConfig().max_sample_gap)
+            plot_series(axes[base+2], t, [float(r[f"gyro_{axis}"]) for r in rows], label=axis, max_gap_s=IMUConfig().max_sample_gap)
+            plot_series(axes[base+3], tf, [s.gyro[j] if s.gyro is not None else math.nan for s in states], label=axis, max_gap_s=IMUConfig().max_sample_gap)
             label = IMU_SENSOR_LABELS.get(sid, f"IMU sensor={sid}")
             for j, suffix in enumerate((
                 "Accel raw [g]",
@@ -266,7 +408,12 @@ def plot_emg_imu(results: dict, show: bool = True, save_to: Path | None = None):
                 axes[base+j].legend(loc="upper right", ncol=3)
     for ax in axes:
         ax.grid(True, alpha=0.3)
-    axes[-1].set_xlabel("Time from trial start [s]")
+        ax.axvline(0, color="grey", linestyle=":", linewidth=0.8)
+    if window_s is not None:
+        axes[-1].set_xlim(*window_s)
+    if title is not None:
+        fig.suptitle(title)
+    axes[-1].set_xlabel(xlabel)
     fig.tight_layout()
     if save_to:
         fig.savefig(save_to, dpi=140)
@@ -299,16 +446,8 @@ def plot_camera(results: dict, show: bool = True, save_to: Path | None = None):
         return
 
     # Match raw pose and observations to processed timestamps
-    poses_by_time = {
-        int(p["host_monotonic_ns"]): p
-        for p in source.get("data", [])
-    }
-
-    observations_by_time = {
-        int(obs["host_monotonic_ns"]): obs
-        for obs in source.get("observations", [])
-        if obs.get("host_monotonic_ns") is not None
-    }
+    poses_by_time, _ = index_camera_frames(source.get("data", []))
+    observations_by_time, _ = index_camera_frames(source.get("observations", []))
 
     poses = [
         poses_by_time.get(state.timestamp_ns, {})
@@ -320,13 +459,13 @@ def plot_camera(results: dict, show: bool = True, save_to: Path | None = None):
         for state in states
     ]
 
-    side = source.get("side", "left")
+    side = source.get("side") or "left"
     origin = results["trial_start_ns"]
     t = _sec([s.timestamp_ns for s in states], origin)
 
     fig, axes = plt.subplots(
-        9, 1,
-        figsize=(14, 19),
+        10, 1,
+        figsize=(14, 21),
         sharex=True,
     )
 
@@ -334,10 +473,11 @@ def plot_camera(results: dict, show: bool = True, save_to: Path | None = None):
     # ARM POSITION - RAW VS FILTERED
     # ========================================================
 
+    gap = results.get("vision_config", VisionConfig()).max_tracking_gap_s
     for k, joint in enumerate(("shoulder", "elbow", "wrist")):
 
         vals_raw = [
-            p.get("keypoints_camera_m", {}).get(f"{side}_{joint}")
+            (p.get("keypoints_camera_m") or {}).get(f"{side}_{joint}")
             for p in poses
         ]
 
@@ -368,13 +508,8 @@ def plot_camera(results: dict, show: bool = True, save_to: Path | None = None):
                 for point in vals_filtered
             ]
 
-            axes[2*k].plot(
-                t, raw_values, label=axis_name
-            )
-
-            axes[2*k+1].plot(
-                t, filtered_values, label=axis_name
-            )
+            plot_samples(axes[2*k], t, raw_values, max_gap_s=gap, label=axis_name)
+            plot_samples(axes[2*k+1], t, filtered_values, max_gap_s=gap, label=axis_name)
 
         axes[2*k].set_title(
             f"{joint.title()} XYZ - Raw (relative)"
@@ -416,22 +551,20 @@ def plot_camera(results: dict, show: bool = True, save_to: Path | None = None):
         ]
 
         # Same finger color in both plots
-        line, = axes[6].plot(
-            t, raw_values, label=finger
-        )
-
-        axes[7].plot(
-            t,
-            filtered_values,
-            label=finger,
-            color=line.get_color(),
-        )
+        line, = plot_samples(axes[6], t, raw_values, max_gap_s=gap, label=finger)
+        plot_samples(axes[7], t, filtered_values, max_gap_s=gap, label=finger, color=line.get_color())
+        velocity = [state.hand.finger_curl_velocity.get(finger, math.nan) for state in states]
+        plot_samples(axes[8], t, velocity, max_gap_s=gap, label=finger, color=line.get_color())
 
     axes[6].set_title("Finger Curl - Raw")
     axes[7].set_title("Finger Curl - Filtered (EMA)")
+    axes[8].set_title("Finger Curl Velocity (+ closing, - opening)")
+    axes[8].set_ylabel("deg/s")
+    axes[8].axhline(0, color="grey", linestyle=":", linewidth=0.8)
 
-    for ax in (axes[6], axes[7]):
+    for ax in axes[6:8]:
         ax.set_ylabel("deg")
+    for ax in axes[6:9]:
         ax.legend(loc="upper right", ncol=4)
 
     match_ylim(axes[6], axes[7])
@@ -440,23 +573,23 @@ def plot_camera(results: dict, show: bool = True, save_to: Path | None = None):
     # CAMERA VALIDITY FLAGS
     # ========================================================
 
-    axes[8].step(
+    axes[9].step(
         t,
         [int(s.hand.tracking_valid) for s in states],
         where="post",
         label="hand tracked",
     )
 
-    axes[8].step(
+    axes[9].step(
         t,
         [int(s.arm.valid) for s in states],
         where="post",
         label="arm valid",
     )
 
-    axes[8].set_title("Camera Validity Flags")
-    axes[8].set_ylim(-0.1, 1.1)
-    axes[8].legend(loc="upper right")
+    axes[9].set_title("Camera Validity Flags")
+    axes[9].set_ylim(-0.1, 1.1)
+    axes[9].legend(loc="upper right")
 
     # ========================================================
     # PLOT SETTINGS
@@ -509,7 +642,8 @@ def plot_imu_orientation(results: dict, show: bool = True, save_to: Path | None 
                   if s.orientation_valid and s.orientation_quat is not None
                   else (math.nan, math.nan, math.nan) for s in states]
         for index, name in enumerate(("Roll (X)", "Pitch (Y)", "Yaw (Z)")):
-            ax.plot(t, [r[index] for r in angles], label=name)
+            plot_samples(ax, t, [row[index] for row in angles],
+                         max_gap_s=IMUConfig().max_sample_gap, label=name)
         ax.set_title(f"{IMU_SENSOR_LABELS.get(sid, f'IMU sensor={sid}')} - Orientation")
         ax.set_ylabel("Angle [deg]")
         ax.legend(loc="upper right", ncol=3)
@@ -527,6 +661,24 @@ def plot_imu_orientation(results: dict, show: bool = True, save_to: Path | None 
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recordings", type=Path, default=RECORDINGS_DIR)
+    parser.add_argument("--output", type=Path, default=PROCESSED_DIR)
+    parser.add_argument("--emg-imu-time-axis", choices=("overlap", "trial"), default="overlap",
+                        help="Use the shared recorded interval or full trial time for the EMG/IMU figure")
+    parser.add_argument("--shoulder-mode", choices=("original", "limited", "fixed"),
+                        default=VisionConfig().shoulder_mode)
+    parser.add_argument("--shoulder-window", type=float, default=VisionConfig().shoulder_reference_window_s,
+                        help="Initial stationary calibration window in seconds")
+    parser.add_argument("--shoulder-limit", type=float, default=VisionConfig().shoulder_max_displacement_m,
+                        help="Maximum displacement from the reference in metres")
+    parser.add_argument("--shoulder-boundary-tolerance", type=float,
+                        default=VisionConfig().shoulder_boundary_tolerance_m,
+                        help="Input tolerance near the boundary in metres (0 for strict rejection)")
+    args = parser.parse_args()
+    config = VisionConfig(shoulder_mode=args.shoulder_mode, shoulder_reference_window_s=args.shoulder_window,
+                          shoulder_max_displacement_m=args.shoulder_limit,
+                          shoulder_boundary_tolerance_m=args.shoulder_boundary_tolerance)
     while True:
         print("\n======================================")
         print(" AURORA PREPROCESSING - OFFLINE TEST")
@@ -541,11 +693,13 @@ def main() -> int:
         if choice == "6":
             return 0
         if choice in ("1", "2", "3", "4"):
-            trial = _select_trial()
+            trial = _select_trial(args.recordings)
             if trial is None:
                 continue
             try:
-                results = process_trial(trial, save=(choice == "4"))
+                results = process_trial(trial, save=(choice == "4"), vision_config=config,
+                                        output_dir=args.output / trial.relative_to(args.recordings),
+                                        emg_imu_time_axis=args.emg_imu_time_axis)
                 if choice == "1":
                     plot_emg_imu(results)
                 elif choice == "2":
@@ -555,11 +709,13 @@ def main() -> int:
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 print(f"Cannot process trial: {exc}")
         elif choice == "5":
-            trials = find_trials()
+            trials = find_trials(args.recordings)
             print(f"Found {len(trials)} trials")
             for trial in trials:
                 try:
-                    process_trial(trial, save=True)
+                    process_trial(trial, save=True, vision_config=config,
+                                  output_dir=args.output / trial.relative_to(args.recordings),
+                                  emg_imu_time_axis=args.emg_imu_time_axis)
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     print(f"Skipped {trial}: {exc}")
         else:

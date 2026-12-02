@@ -17,7 +17,7 @@ Camera (OAK-D Lite) ┘
 | `filters.py`                  | Filters EMG and IMU signals and provides reusable EMA filtering.      |
 | `vision.py`                   | Processes arm positions, joint angles and finger tracking.            |
 | `sensor_state.py`             | Defines the output data structures shared with future sensor fusion.  |
-| `reconstruct_timestamps.py`   | Syncs EMG and IMU data that has drifted from each others timeline     |
+| `reconstruct_timestamps.py`   | Reads the shared time reference and checks sample timestamps. |
 
 
 ## Preprocessing
@@ -28,7 +28,7 @@ Camera (OAK-D Lite) ┘
 
 **IMU (two sensors)**
 - Corrects gyroscope bias and smooths acceleration and angular velocity with EMA.
-- Checks timestamps and saturation; orientation estimation is **not yet implemented**.
+- Checks timestamps and saturation; orientation is estimated with a gravity-corrected quaternion and unreferenced heading.
 
 **Camera**
 - Validates and smooths shoulder, elbow and wrist 3D positions with EMA.
@@ -45,12 +45,19 @@ python Preprocessing/main.py
 | Menu | Action |
 |---|---|
 | **1. Preview EMG + IMU**      | Compare raw and filtered EMG, acceleration and gyroscope signals for both IMUs. |
-| **2. Preview camera**         | Compare raw/filtered shoulder, elbow and wrist XYZ, inspect finger curl and tracking validity. |
+| **2. Preview camera**         | Compare raw/filtered shoulder, elbow and wrist XYZ, inspect finger curl, its velocity and tracking validity. |
 | **3. Process one recording**  | Select a subject/trial and save processed data, plots and a summary. |
 | **4. Process all recordings** | Process all discovered trials and save their outputs. |
 | **5. Exit**                   | Close the program. |
 
 Camera XYZ preview is shown as **displacement from the first valid point (cm)** in the updated local plotting code; saved 3D positions remain in metres.
+
+The EMG/IMU preview and its saved PNG default to the shared timestamp interval
+of EMG, IMU0 and IMU1. Time zero is the latest first valid sample. The figure
+shows only recorded points in the overlap and displays the trial-time bounds in
+its title. Internal gaps stay visible. To see the full trial clock and any
+negative times, run `python Preprocessing/main.py --emg-imu-time-axis trial`.
+CSV and JSONL exports retain the recorded timestamps in nanoseconds.
 
 ## Technical Information
 ### Folder structure
@@ -78,6 +85,34 @@ project/
 
 The program saves `emg_processed.csv`, `imu_sensor_0_processed.csv`, `imu_sensor_1_processed.csv`, `camera_processed.csv`, `preprocessing_events.jsonl`, `summary.json` and preview PNGs where data is available. **Raw recordings are not overwritten.** Camera data is optional.
 
+### Input for Sensor Fusion
+
+Menu choices **4** and **5** also export `fusion_events.jsonl`. Read the records
+in order and use their `time_s` directly. It is measured from the shared trial
+start for EMG, both IMUs and camera. Each record includes `source`, the original
+`timestamp_ns`, the processed `state` and a `valid` flag. For camera records
+the flag means at least one of arm or hand tracking is usable. Check the
+individual flags in the camera state for the measurements your fusion uses.
+The hand state contains filtered `finger_curl` in degrees and
+`finger_curl_velocity` in degrees per second, calculated using the elapsed time
+between camera observations. Positive velocity means increasing flexion.
+Missing entries mean there is no usable previous observation, including the
+first frame after lost tracking or a long gap. The normalized `grip_velocity`
+is a different field and still requires open/closed grip calibration.
+
+The export includes only samples in the protocol window, including 0 and 8 s
+for an eight-second trial. Older trials use the recorded stop, or the last
+recorded sample when stop metadata is absent. `summary.json` under
+`fusion_input` records the window, source coverage, valid sample counts and gaps.
+The export retains each device's native cadence and contains no samples where
+data were absent. Fuse or interpolate only within intervals you judge usable.
+
+The shared time axis uses the capture's existing clock mapping. The value
+`physical_sync_verified: false` means the relative sensor timing lacks an
+independently verified reference. A large timestamp offset therefore remains
+visible in source coverage and reception-time diagnostics. The complete event
+log and CSVs remain available for investigating the original timestamps.
+
 ### Important settings and code changes
 - `main.py`: input/output paths, preview menu and temporary calibration window (`PREVIEW_CALIBRATION_S = 0.5`).
 - `filters.py`: `EMGConfig` (activity smoothing, timestamp gaps) and `IMUConfig` (EMA smoothing, timestamp gaps).
@@ -102,7 +137,7 @@ Calibration uses a provisional initial recording window, sensor streams are not 
 
 ### Remaining
 - [ ] **EMG Quality:** Further validate electrode placement, signal variability and movement artifacts across participants.
-- [ ] **IMU Orientation:** Implement orientation estimation and verify sensor-to-arm alignment.
+- [ ] **IMU Alignment:** Verify sensor-to-arm alignment.
 - [ ] **Camera Depth:** Investigate systematic Z-axis jumps in raw stereo depth measurements.
 - [ ] **Finger Tracking:** Validate finger curl, EMA smoothing and tracking loss caused by occlusion.
 - [ ] **Grip Calibration:** Establish open/closed reference values and validate grip estimation.
@@ -182,3 +217,192 @@ Calibration uses a provisional initial recording window, sensor streams are not 
 
 ### Remaining Physical Tests
 - [ ] **IMU Mounting Orientation:** Repeat controlled rotations with different mounting orientations and validate sensor-to-arm alignment.
+
+## Configurable shoulder stabilization
+
+The camera pipeline matches RGB and stereo depth using device timestamps. Depth is
+the median of valid values in a 3 × 3 pixel patch about each 2D landmark. Camera
+intrinsics project these measurements into metres (`Z = −depth` for the recorded
+coordinate convention). Missing depth or insufficient visibility can exclude a
+landmark. The existing per-landmark EMA normally rejects jumps >25 cm relative to
+the previous accepted raw point, and reinitializes after three rejected jumps.
+That reacquisition rule can also admit a persistent depth error.
+
+Run the regular preprocessing menu with a shoulder mode and, if needed, explicit
+recording and export directories.
+
+```powershell
+python Preprocessing/main.py --help
+python Preprocessing/main.py
+python Preprocessing/validate_preprocessing.py shoulder --recordings outputs/recordings --subject S100
+```
+
+- `limited` is the default, with a 5 cm radius in 3D around the reference.
+  Use `--shoulder-limit 0.10` in `main.py` or `--limit 0.10` in the
+  shoulder validator to compare with a 10 cm radius.
+  For repeated, similar measurements just outside the limit, an input tolerance
+  of 2 cm allows a reduced displacement inside the sphere. The existing EMA
+  smooths the transition. Isolated or larger outliers move the EMA toward the
+  reference. Without a reference the shoulder position is unavailable.
+  Use `--shoulder-boundary-tolerance 0` for strict rejection in `main.py` or
+  `--boundary-tolerance 0` in the shoulder validator.
+- `original` uses the ordinary point filter for inspection and comparison.
+- `fixed` uses the reference as the output shoulder position throughout the trial.
+  It still records raw measurements, rejected deviations and persistent changes.
+
+The reference uses the coordinate-wise median of a consistent majority of valid
+shoulder measurements in the first second of matched camera frames, with at least
+three inliers. Start that window while the participant is stationary. Fixed
+falls back to original behavior when a reference cannot be estimated. Three
+consecutive above-threshold frames flag a persistent deviation for review.
+Persistent deviations can be genuine translation or tracking error. The reference
+stays fixed within a trial. The default 5 cm radius is a working assumption for seated
+demonstrations. It does not establish which individual jumps come from
+tracking error.
+
+`ArmPoseState` includes the raw position, reference, distance from reference and
+measurement, rejection, substitution and persistence flags. `arm.valid` means
+that a full geometry estimate is available. Fusion can use the separate flags to
+decide how much weight to give the shoulder. Elbow and wrist position filters are
+independent of shoulder mode. Stabilized modes calculate elbow flexion from the
+processed shoulder, elbow and wrist on every usable frame. This gives the angle
+the same geometric basis before, during and after a substitution.
+`elbow_angle_raw` preserves the recorded estimate and `elbow_angle_source`
+identifies `camera_pose`, `filtered_geometry`, `bounded_shoulder` or
+`substituted_shoulder`. The shoulder flag `shoulder_bounded` identifies frames
+where a reduced displacement was used.
+The validation plots and CSV compare angle availability and segment lengths.
+
+## EMA parameter sweeps
+
+```powershell
+python Preprocessing/validate_preprocessing.py filters --recordings outputs/recordings --subject S100
+python Preprocessing/validate_preprocessing.py filters --recordings outputs/recordings --interactive
+python Preprocessing/validate_preprocessing.py filters --recordings outputs/recordings --subject S100 --emg T007 T023 T026 --imu T001 T013 T016
+```
+
+The six figures and `filter_metrics.csv` are written under
+`outputs/validation/filter_comparison/`. Reprocessing uses the same raw samples,
+time stamps and first 0.5 s calibration for every setting. The default EMG
+`tau = 0.05 s` and IMU `alpha = 0.20` are highlighted. The gyro and acceleration
+plots show XYZ for both IMUs. Each alpha independently recomputes quaternions.
+Orientation comparisons use angular distance within the first continuous
+orientation segment. A gap or saturation can reinitialize heading. The CSV
+reports final orientation relative to the initial value only when that segment
+reaches the end.
+
+First-window noise metrics assume a still start. The EMG active-period proxy is
+derived once from the unfiltered envelope and uses identical times in every
+sweep. It has no ground-truth contraction labels. Peak attenuation compares
+99th percentiles. The relative delay is the best correlation on overlapping
+populated bins between raw and filtered signals. Do not interpret that delay as
+physiological latency or use it to synchronize EMG to IMU. The manual rotations
+show repeatability and filter response. Angular accuracy needs a calibrated reference.
+
+The branch includes one continuous older BLE session for testing when the
+three labeled trials are unavailable. `--ble-capture DIRECTORY` generates three
+windows from that one session. The source has substantial ADC clipping and the
+windows have no movement labels.
+
+For three distinct recordings per stream, use the historical Hardware Test
+serial CSVs. The adapter keeps the recorded device ticks, converts IMU values
+from mg and mdps, and uses the observed EMG sampling rate to calculate its EMA
+coefficient. The selected files use 400 Hz EMG and approximately 31–88 Hz IMU.
+Their movement labels and acquisition-time filtering are unverified, so treat
+these comparisons as descriptive rather than as S100 validation.
+
+```powershell
+$legacy = 'Software/Human_Arm/Hardware Test/recordings'
+python Preprocessing/validate_preprocessing.py filters `
+  --hardware-test-emg "$legacy/recording_2026-10-04_21-32-39_896021.csv" "$legacy/recording_2026-10-04_21-39-10_464419.csv" "$legacy/recording_2026-10-05_13-54-12_243718.csv" `
+  --hardware-test-imu "$legacy/recording_2026-10-05_10-13-24_324997.csv" "$legacy/recording_2026-10-05_11-49-22_643662.csv" "$legacy/recording_2026-10-05_13-13-14_293288.csv" `
+  --output outputs/validation/filter_comparison/hardware_test
+```
+
+## Common time axis and timing quality
+
+Firmware anchors EMG to the ESP32 clock and advances by the nominal sample
+period. Each BLE fragment carries a first timestamp that includes its offset
+within the block. The parser advances from that tick by the sample period. The
+IMU packet carries acquisition ticks for
+each sensor. BLE maps both streams to host monotonic nanoseconds via the measured
+offset and clock rate. Camera tracking carries the host RGB-frame receipt time
+through depth pairing and tracking, using the OAK-D device clock to pair camera
+frames and depth maps. The OAK-D device clock is never directly subtracted from
+the ESP32 clock. Depth maps are used during acquisition and are not exported by
+the current recorder. Its metadata leaves `depth_times_file` empty.
+
+`reconstruct_timestamps.py` reads the shared `trial_started_host_monotonic_ns` in
+trial and sensor metadata and rejects conflicts. It falls back to one common
+earliest timestamp in legacy recordings. Trial-time plots subtract the shared
+trial origin. The EMG/IMU overlap view instead subtracts a shared origin at the
+beginning of the overlap for display. Data retain their nanosecond stamps. The first and last
+recorded samples rarely fall at exactly 0 and 8 seconds. Recording boundaries and
+independent sampling phases differ by milliseconds even with perfect clock
+alignment. Batch reception, unavailable depth, dropped packets, lost pose and
+missing data at either end can increase the difference. Motion can start later than
+the recording interval. Seconds of unexplained offset need independent evidence
+before applying any correction.
+
+A standalone BLE capture in this repository has two backwards EMG steps (4.15
+and 5.95 ms), while its ESP32 timestamp rises by 250 µs in both cases and each
+sequence/sample pair is unique. The packet clock fit changes at both boundaries.
+Preprocessing now rejects non-increasing EMG rows without modifying the running
+clock or filter state. Camera pose and observation duplicates keep the first
+record for each timestamp and diagnostics count the discarded rows. Plots break
+across gaps. Existing offline adjustments in
+`original_synced_host_monotonic_ns` remain in the EMG CSV and are retained as
+`original_timestamp_ns` in the output states. Preprocessing applies no new time
+offsets. Large offsets such as those previously measured for S29/S100 cannot be
+attributed confidently to firmware drift, acquisition losses or buffering from
+their timestamps alone.
+
+Inspect `summary.json` for stream bounds, large gaps, repeated or backwards
+timestamps, clock/reception differences and common coverage before internal gaps.
+Fusion should choose the timeline and resample within valid contiguous intervals,
+using age limits for camera observations. Keep faster sensor features at an
+appropriate bandwidth before reducing their rate. An unavailable sample outside
+coverage or across a long gap should reach fusion as unavailable. Where a sensor
+can be omitted temporarily, fusion may use the remaining valid measurements.
+
+## Run all tests and validation
+
+Run the code tests from the project root. They use small fixtures and do not
+need the trial recordings. The terminal prints each test name and the final total.
+
+```powershell
+python Preprocessing/test_preprocessing.py -v
+```
+
+For data validation, first export the trials with `main.py` if processed CSVs
+are unavailable. In the interactive menu, choose **5. Process all recordings**.
+Then run the complete validation suite for the selected subject.
+
+```powershell
+python Preprocessing/validate_preprocessing.py all --subject S100
+Get-Content outputs/validation/validation_run.json
+```
+
+`--recordings`, `--processed` and `--output` select alternative input and output
+directories. The consolidated suite runs each report independently and writes
+`validation_run.json`. An incomplete report leaves the other reports available
+and gives the command a nonzero exit status.
+
+| Report | Output under `outputs/validation/` |
+|---|---|
+| Trial and group overview | `validation_summary.csv`, `validation_by_group.csv` |
+| EMG and IMU diagnostics | `emg/` and `imu/`, with CSVs and plots |
+| Shoulder stabilization | `shoulder/`, with `shoulder_metrics.csv` and plots |
+| Raw camera geometry | `geometry/`, with a plot per usable pose file |
+| EMA comparisons | `filter_comparison/`, with `filter_metrics.csv` and six plots |
+
+Individual commands are `overview`, `emg`, `imu`, `shoulder`, `geometry` and
+`filters`. Use `--plot` with standalone `emg` and `imu` to save PNGs. Standalone
+`geometry` accepts a single JSON or JSONL input, displays the plot by default
+and accepts `--save` or `--output` for a file.
+
+```powershell
+python Preprocessing/validate_preprocessing.py --help
+python Preprocessing/validate_preprocessing.py imu --subject S100 --plot
+python Preprocessing/validate_preprocessing.py geometry path/to/pose.json --save
+```

@@ -15,6 +15,8 @@ class EMGState:
     activation_state: bool | None = None
     valid: bool = False
     calibrated: bool = False
+    # Present when the input CSV preserves an earlier host-clock mapping.
+    original_timestamp_ns: int | None = None
 
 # IMU State
 @dataclass
@@ -42,6 +44,18 @@ class ArmPoseState:
     elbow_angle: float | None = None
     shoulder_angles: dict[str, float] = field(default_factory=dict)
     valid: bool = False
+    # Unfiltered camera position and provenance of the position used above.
+    shoulder_raw: tuple[float, float, float] | None = None
+    shoulder_reference: tuple[float, float, float] | None = None
+    shoulder_deviation_m: float | None = None
+    shoulder_measurement_valid: bool = False
+    shoulder_rejected: bool = False
+    shoulder_substituted: bool = False
+    shoulder_persistent_deviation: bool = False
+    elbow_angle_raw: float | None = None
+    # camera_pose, filtered_geometry, bounded_shoulder or substituted_shoulder
+    elbow_angle_source: str | None = None
+    shoulder_bounded: bool = False
 
 # Camera - Hand Pose
 @dataclass
@@ -57,6 +71,8 @@ class HandPoseState:
     # Hand landmark tracking
     tracking_valid: bool = False
     confidence: float | None = None
+    # Rate of change of filtered finger flexion [deg/s]. Missing after tracking loss.
+    finger_curl_velocity: dict[str, float] = field(default_factory=dict)
 
 # Camera State
 @dataclass

@@ -192,9 +192,7 @@ class CameraSession:
                 "video_frame_count": self.video_frames,
                 "source_frame_count": self.source_frames,
                 "depth_frame_count": self.depth_frames,
-                "depth_times_file": "depth_times.jsonl"
-                if self.raw_video and self.depth_enabled
-                else None,
+                "depth_times_file": None,
                 "video_kind": "raw_rgb" if self.raw_video else "annotated_preview",
                 "video_mirrored": not self.raw_video,
                 "frame_times_file": "frame_times.jsonl",
@@ -238,9 +236,7 @@ class CameraSession:
                 "video_frame_count": self.video_frames,
                 "source_frame_count": self.source_frames,
                 "depth_frame_count": self.depth_frames,
-                "depth_times_file": "depth_times.jsonl"
-                if self.raw_video and self.depth_enabled
-                else None,
+                "depth_times_file": None,
                 "video_kind": "raw_rgb" if self.raw_video else "annotated_preview",
                 "frame_times_file": "frame_times.jsonl",
                 "video_fps": VIDEO_FPS,

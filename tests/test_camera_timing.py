@@ -215,13 +215,10 @@ class CameraTimingTests(unittest.TestCase):
         self.assertEqual(live.drain_depth(), [first, latest])
         self.assertEqual(live.drain_depth(), [])
 
-    def test_received_depth_maps_save_losslessly_with_separate_timestamps(self):
-        import cv2
-        import numpy as np
-
+    def test_live_depth_does_not_advertise_a_saved_timestamp_file(self):
         with tempfile.TemporaryDirectory() as temporary:
             camera = CameraSession(
-                cv2,
+                Mock(),
                 "S01",
                 "left",
                 depth_enabled=True,
@@ -229,23 +226,17 @@ class CameraTimingTests(unittest.TestCase):
                 raw_video=True,
             )
             camera.start()
-            depth = np.array([[0, 320, 1500], [3001, 65535, 1]], dtype=np.uint16)
             stamp = camera.started_host_monotonic_ns + 1_000_000
-            camera.add_depth(CupDepthFrame(88, stamp, 2_000_000_000, depth))
+            camera.add_depth(CupDepthFrame(88, stamp, 2_000_000_000, object()))
+            camera.add_observation({"stereo": True}, {"depth_valid": True}, host_monotonic_ns=stamp)
             camera.stop()
-            saved = cv2.imdecode(
-                np.frombuffer((camera.session / "depth/000000.png").read_bytes(), dtype=np.uint8),
-                cv2.IMREAD_UNCHANGED,
-            )
-            np.testing.assert_array_equal(saved, depth)
-            frame = json.loads((camera.session / "depth_times.jsonl").read_text())
-            self.assertEqual(frame["host_monotonic_ns"], stamp)
-            self.assertEqual(frame["device_time_ns"], 2_000_000_000)
-            self.assertEqual(frame["source_frame_sequence"], 88)
-            self.assertEqual(frame["units"], "mm")
-            self.assertEqual(
-                json.loads((camera.session / "meta.json").read_text())["depth_frame_count"], 1
-            )
+            self.assertFalse((camera.session / "depth_times.jsonl").exists())
+            pose = json.loads((camera.session / "pose.json").read_text(encoding="utf-8"))
+            meta = json.loads((camera.session / "meta.json").read_text(encoding="utf-8"))
+            for payload in (pose, meta):
+                self.assertIsNone(payload["depth_times_file"])
+                self.assertEqual(payload["depth_frame_count"], 0)
+            self.assertEqual(pose["data"][0]["host_monotonic_ns"], stamp)
 
     def test_camera_acquisition_continues_while_tracking_waits(self):
         live = CupSensorInput(
@@ -347,11 +338,11 @@ class CameraTimingTests(unittest.TestCase):
 
     def test_camera_files_keep_the_receipt_time_after_slow_tracking(self):
         with tempfile.TemporaryDirectory() as temporary:
-            camera = CameraSession(Mock(), "S01", "left")
-            camera.writer = Mock()
-            camera.session = Path(temporary)
-            camera.started_host_monotonic_ns = 1_000_000_000
-            camera.started = 1.0
+            camera = CameraSession(
+                Mock(), "S01", "left", directory=Path(temporary) / "camera",
+                metadata={"trial_started_host_monotonic_ns": 1_000_000_000},
+            )
+            camera.start()
             with patch(
                 "aurora.sensors.camera.oak_camera.time.monotonic_ns", return_value=1_100_000_000
             ):
@@ -360,7 +351,7 @@ class CameraTimingTests(unittest.TestCase):
             with patch("aurora.recording.oak_session.time.monotonic", return_value=1.9):
                 camera.add_frame(frame, None, {}, host_monotonic_ns=stamp)
                 camera.stop()
-            payload = json.loads((Path(temporary) / "pose.json").read_text())
+            payload = json.loads((camera.session / "pose.json").read_text())
             self.assertEqual(payload["observations"][0]["host_monotonic_ns"], stamp)
             self.assertEqual(payload["observations"][0]["time_s"], 0.1)
             self.assertEqual(payload["timestamp_reference"], FRAME_TIMESTAMP_REFERENCE)

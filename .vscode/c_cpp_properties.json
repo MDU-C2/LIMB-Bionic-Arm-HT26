@@ -1,0 +1,58 @@
+{
+  "configurations": [
+    {
+      "name": "ESP32-C3 (elbow and hand)",
+      "compilerPath": "C:/Users/cmr21001/.platformio/packages/toolchain-riscv32-esp/bin/riscv32-esp-elf-gcc.exe",
+      "includePath": [
+        "${workspaceFolder}/components/**",
+        "${workspaceFolder}/robot_elbow_module/main/**",
+        "${workspaceFolder}/robot_hand_motor_module/main/**",
+        "${workspaceFolder}/robot_elbow_module/.pio/build/elbow_esp32c3/config",
+        "${workspaceFolder}/robot_hand_motor_module/.pio/build/hand_esp32c3/config",
+        "C:/Users/cmr21001/.platformio/packages/framework-espidf/components/**"
+      ],
+      "defines": [
+        "ESP_PLATFORM",
+        "CONFIG_IDF_TARGET_ESP32C3=1",
+        "CONFIG_IDF_TARGET=\"esp32c3\""
+      ],
+      "cStandard": "c17",
+      "cppStandard": "c++17",
+      "browse": {
+        "path": [
+          "${workspaceFolder}/components",
+          "${workspaceFolder}/robot_elbow_module/main",
+          "${workspaceFolder}/robot_hand_motor_module/main",
+          "C:/Users/cmr21001/.platformio/packages/framework-espidf/components"
+        ],
+        "limitSymbolsToIncludedHeaders": true
+      }
+    },
+    {
+      "name": "ESP32 (shoulder)",
+      "compilerPath": "C:/Users/cmr21001/.platformio/packages/toolchain-xtensa-esp-elf/bin/xtensa-esp32-elf-gcc.exe",
+      "includePath": [
+        "${workspaceFolder}/components/**",
+        "${workspaceFolder}/robot_shoulder_module/main/**",
+        "${workspaceFolder}/robot_shoulder_module/.pio/build/shoulder_esp32/config",
+        "C:/Users/cmr21001/.platformio/packages/framework-espidf/components/**"
+      ],
+      "defines": [
+        "ESP_PLATFORM",
+        "CONFIG_IDF_TARGET_ESP32=1",
+        "CONFIG_IDF_TARGET=\"esp32\""
+      ],
+      "cStandard": "c17",
+      "cppStandard": "c++17",
+      "browse": {
+        "path": [
+          "${workspaceFolder}/components",
+          "${workspaceFolder}/robot_shoulder_module/main",
+          "C:/Users/cmr21001/.platformio/packages/framework-espidf/components"
+        ],
+        "limitSymbolsToIncludedHeaders": true
+      }
+    }
+  ],
+  "version": 4
+}

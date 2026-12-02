@@ -1,0 +1,8 @@
+mainmenu "Robot hand motor module"
+menu "LIMB config"
+    config FORCE_REENABLE_CAN_ON_BUS_OFF
+        bool "Force reenable CAN on bus off"
+        default n
+        help
+            Automatically starts CAN recovery after a bus-off event.
+endmenu

@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import hashlib
 import json
 import re
 import shlex
@@ -16,6 +17,7 @@ from threading import Thread
 from aurora.paths import RESOURCE_DIRECTORY
 from aurora.recording.common import enable_ctrl_break_as_interrupt
 from aurora.robot.can_protocol import AXES
+from aurora.robot.orin_bundle import bundle_bytes
 from aurora.robot.ssh_password import PasswordPrompt, read_password
 
 CAN_RESTART_SCRIPT = """
@@ -100,6 +102,62 @@ if observations != ["DOWN", "UP"]:
     sys.exit("The down/up transition could not be verified.")
 """
 
+CAN_START_SCRIPT = """
+import shutil
+import signal
+import subprocess
+import sys
+
+sudo = shutil.which("sudo")
+if not sudo:
+    sys.exit("Start CAN requires sudo on Orin.")
+password = b""
+auth = [sudo, "-n"]
+if sys.argv[1] == "password":
+    password = sys.stdin.buffer.readline(4096)
+    if not password.endswith(b"\\n"):
+        sys.exit("Missing Orin password.")
+    auth = [sudo, "-S", "-p", ""]
+for name in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(name, signal.SIG_IGN)
+result = subprocess.run(auth + ["sh", "-c", sys.argv[2], "aurora-can", "can0"],
+                        input=password, timeout=15)
+if result.returncode:
+    sys.exit(result.returncode)
+subprocess.run(["ip", "-d", "-s", "link", "show", "dev", "can0"], check=True, timeout=3)
+"""
+
+ORIN_INSTALL_SCRIPT = """
+import hashlib
+import io
+import os
+from pathlib import Path
+import sys
+import tempfile
+from zipfile import ZipFile
+
+bundle = sys.stdin.buffer.read(1000000)
+if hashlib.sha256(bundle).hexdigest() != sys.argv[1]:
+    sys.exit("Offline kit checksum mismatch.")
+expected = {"README.txt", "robot_link.py", "can_protocol.py", "test_elbow_can.py", "agx_setup_can.sh"}
+target = Path.home() / "aurora-orin"
+if target.is_symlink() or (target.exists() and not target.is_dir()):
+    sys.exit("Unexpected offline kit destination.")
+with ZipFile(io.BytesIO(bundle)) as archive:
+    if set(archive.namelist()) != expected or archive.testzip() is not None:
+        sys.exit("Invalid offline kit.")
+    with tempfile.TemporaryDirectory(prefix=".aurora-kit-", dir=target.parent) as scratch:
+        staging = Path(scratch)
+        for name in sorted(expected):
+            (staging / name).write_bytes(archive.read(name))
+        target.mkdir(exist_ok=True)
+        for name in sorted(expected):
+            os.replace(str(staging / name), str(target / name))
+        if any((target / name).read_bytes() != archive.read(name) for name in expected):
+            sys.exit("Offline kit verification failed.")
+print("Installed and verified the offline Orin kit in " + str(target), flush=True)
+"""
+
 
 def validate_orin_host(host, *, password_auth=False):
     if not re.fullmatch(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9_.-]*", host):
@@ -110,13 +168,13 @@ def validate_orin_host(host, *, password_auth=False):
         )
 
 
-def orin_command(host, action, interface, *, count=10, axes=(), password_auth=False):
+def orin_command(host, action, interface, *, count=10, axes=(), password_auth=False, digest=""):
     validate_orin_host(host, password_auth=password_auth)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}", interface):
         raise ValueError("Enter a valid CAN interface, for example can0.")
-    if action not in {"status", "feedback", "elbow", "bench", "restart"} or not 1 <= count <= 100:
+    if action not in {"status", "feedback", "elbow", "bench", "restart", "start", "install"} or not 1 <= count <= 100:
         raise ValueError("Invalid Orin action or probe count.")
-    if action == "bench" and (not axes or set(axes) - AXES.keys()):
+    if (action == "bench" and not axes) or set(axes) - AXES.keys():
         raise ValueError("Choose verified bench axes.")
     ssh = shutil.which("ssh")
     if not ssh:
@@ -151,6 +209,20 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
             ]
         )
         return command
+    if action == "start":
+        if interface != "can0":
+            raise ValueError("Start CAN configures CAN0 on the Jetson AGX Orin Developer Kit.")
+        setup = (RESOURCE_DIRECTORY / "scripts/orin/agx_setup_can.sh").read_text(encoding="utf-8")
+        command.extend([
+            host, "python3", "-c", shlex.quote(CAN_START_SCRIPT),
+            "password" if password_auth else "key", shlex.quote(setup),
+        ])
+        return command
+    if action == "install":
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("Invalid offline kit checksum.")
+        command.extend([host, "python3", "-c", shlex.quote(ORIN_INSTALL_SCRIPT), digest])
+        return command
     command.extend(
         [
             host,
@@ -163,7 +235,7 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
     )
     if action == "elbow":
         command.extend(["--count", str(count)])
-    if action == "bench":
+    if action in {"bench", "feedback"} and axes:
         command.extend(["--axes", *axes])
     return command
 
@@ -257,18 +329,20 @@ class RemoteBench:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "feedback", "elbow", "restart"))
+    parser.add_argument("action", choices=("status", "feedback", "elbow", "restart", "start", "install"))
     parser.add_argument("--host", default="")
     parser.add_argument("--interface", default="can0")
     parser.add_argument("--count", type=int, default=10)
+    parser.add_argument("--axes", nargs="+", choices=tuple(AXES), default=[])
     parser.add_argument("--password-stdin", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if (args.password_stdin or args.action in {"feedback", "restart"}) and not args.host:
+    if (args.password_stdin or args.action in {"feedback", "restart", "start", "install"}) and not args.host:
         parser.error("Choose an Orin SSH host.")
     process = None
     prompt = None
     try:
         password = read_password() if args.password_stdin else None
+        bundle = bundle_bytes() if args.action == "install" else None
         enable_ctrl_break_as_interrupt(stdin_stop=True)
         if args.host:
             command = orin_command(
@@ -276,7 +350,9 @@ def main(argv=None):
                 args.action,
                 args.interface,
                 count=args.count,
+                axes=args.axes,
                 password_auth=args.password_stdin,
+                digest=hashlib.sha256(bundle).hexdigest() if bundle is not None else "",
             )
             if password is not None:
                 prompt = PasswordPrompt(password)
@@ -294,16 +370,16 @@ def main(argv=None):
             ]
         else:
             raise ValueError("Set the Orin SSH host in Robot before checking physical CAN.")
-        sudo_input = (
-            password.encode("utf-8") + b"\n" if password and args.action == "restart" else None
-        )
+        remote_input = bundle
+        if password and args.action in {"restart", "start"}:
+            remote_input = password.encode("utf-8") + b"\n"
         process = subprocess.Popen(
             command,
-            stdin=subprocess.PIPE if sudo_input is not None else subprocess.DEVNULL,
+            stdin=subprocess.PIPE if remote_input is not None else subprocess.DEVNULL,
             env=prompt.open() if prompt else None,
         )
-        if sudo_input is not None:
-            process.communicate(sudo_input)
+        if remote_input is not None:
+            process.communicate(remote_input)
             return process.returncode
         return process.wait()
     except KeyboardInterrupt:

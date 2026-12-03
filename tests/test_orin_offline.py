@@ -1,6 +1,7 @@
 """Verify the offline kit and bench limits without opening a CAN socket."""
 
 import ast
+import hashlib
 import io
 import json
 import os
@@ -10,16 +11,66 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
+from aurora.gui.project_tabs import ProjectTabsMixin
 from aurora.gui.tool_catalog import arguments_for
 from aurora.robot.can_protocol import jog_target
-from aurora.robot.orin_bundle import build_bundle
-from aurora.robot.orin_connection import CAN_RESTART_SCRIPT, orin_command
+from aurora.robot.orin_bundle import build_bundle, bundle_bytes
+from aurora.robot.orin_connection import (
+    CAN_RESTART_SCRIPT,
+    CAN_START_SCRIPT,
+    ORIN_INSTALL_SCRIPT,
+    orin_command,
+)
 
 
 class OrinOfflineTests(unittest.TestCase):
+    def test_start_passes_password_only_on_stdin_and_reports_can0(self):
+        setup = "project setup body"
+        with (
+            patch("sys.argv", ["start", "password", setup]),
+            patch("sys.stdin", SimpleNamespace(buffer=io.BytesIO(b"example only\n"))),
+            patch("signal.SIGHUP", 1, create=True),
+            patch("signal.signal"),
+            patch("shutil.which", return_value="/usr/bin/sudo"),
+            patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as run,
+        ):
+            exec(CAN_START_SCRIPT, {})
+        self.assertEqual(
+            run.call_args_list[0].args[0],
+            ["/usr/bin/sudo", "-S", "-p", "", "sh", "-c", setup, "aurora-can", "can0"],
+        )
+        self.assertEqual(run.call_args_list[0].kwargs["input"], b"example only\n")
+        self.assertEqual(run.call_args_list[1].args[0][-1], "can0")
+        with self.assertRaisesRegex(ValueError, "CAN0"):
+            orin_command("robot@orin", "start", "can1")
+
+    def test_install_verifies_bundle_and_preserves_unrelated_files(self):
+        payload = bundle_bytes()
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            kit = home / "aurora-orin"
+            kit.mkdir()
+            (kit / "keep.txt").write_text("keep", encoding="utf-8")
+            with (
+                patch.object(Path, "home", return_value=home),
+                patch("sys.argv", ["install", hashlib.sha256(payload).hexdigest()]),
+                patch("sys.stdin", SimpleNamespace(buffer=io.BytesIO(payload))),
+            ):
+                exec(ORIN_INSTALL_SCRIPT, {})
+            self.assertTrue((kit / "robot_link.py").is_file())
+            self.assertNotIn(b"\r\n", (kit / "agx_setup_can.sh").read_bytes())
+            self.assertEqual((kit / "keep.txt").read_text(encoding="utf-8"), "keep")
+
+    def test_robot_tab_uses_only_the_three_connected_bench_axes(self):
+        panel = SimpleNamespace(_run_robot_tool=Mock())
+        ProjectTabsMixin._open_live_robot_panel(panel)
+        self.assertEqual(
+            panel._run_robot_tool.call_args.kwargs["verified"], ("elbow", "updown", "upper")
+        )
+
     def test_jog_clamps_to_the_existing_bench_range(self):
         self.assertEqual(jog_target(0.5, 1), 1.5)
         self.assertEqual(jog_target(0.5, -1), -0.5)
@@ -104,6 +155,9 @@ class OrinOfflineTests(unittest.TestCase):
         with patch("aurora.robot.orin_connection.shutil.which", return_value="ssh"):
             command = orin_command("robot@orin", "feedback", "can0")
         self.assertEqual(command[-3:], ["feedback", "--interface", "can0"])
+        with patch("aurora.robot.orin_connection.shutil.which", return_value="ssh"):
+            selected = orin_command("robot@orin", "feedback", "can0", axes=("elbow", "updown"))
+        self.assertEqual(selected[-3:], ["--axes", "elbow", "updown"])
 
     def test_direct_panel_uses_manual_zero_with_estimated_feedback(self):
         settings = {

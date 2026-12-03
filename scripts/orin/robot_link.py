@@ -249,6 +249,8 @@ def watch_feedback(interface, axes):
     print(f"CAN after listen: {state}, TX/RX errors {counters}, counter changes {changes}")
     if bus_off:
         print("CAN controller entered BUS-OFF during the check.", flush=True)
+    if not any(item[0] for item in observations.values()):
+        print("No selected axis sent angle feedback. Check ESP32 and transceiver power and CAN wiring.")
     return int(
         bus_off
         or state != "ERROR-ACTIVE"

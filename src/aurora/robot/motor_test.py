@@ -276,7 +276,8 @@ def main():
         enabled = not a.live or key in a.verified
         selected = tk.BooleanVar(value=a.live and a.verified == [key])
         current = tk.StringVar(
-            value="Waiting for CAN" if a.manual_zero else "--" if a.live else "0.0 (demo)"
+            value="Disabled" if not enabled else
+            "Waiting for CAN" if a.manual_zero else "--" if a.live else "0.0 (demo)"
         )
         target = tk.StringVar(value="" if a.live else "3.0")
         speed = tk.StringVar(value="1.0")

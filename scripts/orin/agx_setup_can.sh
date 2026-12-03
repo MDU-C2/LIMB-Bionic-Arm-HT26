@@ -42,6 +42,13 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+if [ "$(tr -d '\000' < /proc/device-tree/model)" != "Jetson AGX Orin Developer Kit" ]; then
+  echo "FATAL: This pin configuration requires a Jetson AGX Orin Developer Kit." >&2
+  exit 1
+fi
+
+command -v busybox >/dev/null || { echo "FATAL: BusyBox is required." >&2; exit 1; }
+
 check_controller() {
   status_path="/proc/device-tree/mttcan@$1/status"
   if [ ! -r "$status_path" ] || [ "$(tr -d '\000' < "$status_path")" != "okay" ]; then
@@ -55,25 +62,25 @@ if [ "$arg" != can0 ]; then
   check_controller c320000
 fi
 
-# can0_din
-busybox devmem 0x0c303018 w 0x458
-# can0_dout
-busybox devmem 0x0c303010 w 0x400
-if [ "$arg" != can0 ]; then
-  # can1_din
-  busybox devmem 0x0c303008 w 0x458
-  # can1_dout
-  busybox devmem 0x0c303000 w 0x400
-fi
-
 modprobe can
 modprobe can_raw
 modprobe mttcan
 
+for interface in $interfaces; do
+  ip link set "$interface" down
+done
+
+# Configure the AGX Orin J30 pins using the NVIDIA pinmux table.
+busybox devmem 0x0c303018 w 0xc458  # CAN0 DIN
+busybox devmem 0x0c303010 w 0xc400  # CAN0 DOUT
+if [ "$arg" != can0 ]; then
+  busybox devmem 0x0c303008 w 0xc458  # CAN1 DIN
+  busybox devmem 0x0c303000 w 0xc400  # CAN1 DOUT
+fi
+
 echo "Configuring Jetson AGX Orin CAN interfaces..." >&2
 
 for interface in $interfaces; do
-  ip link set "$interface" down
   if [ "$arg" = loopback ]; then
     ip link set "$interface" type can bitrate 500000 loopback on listen-only off
   else

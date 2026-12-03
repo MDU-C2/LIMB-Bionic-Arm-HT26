@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
 from aurora.gui.project_support import console_python, has_python_dependencies, project_path
-from aurora.gui.tool_catalog import TOOLS, arguments_for
+from aurora.gui.tool_catalog import ORIN_HOST_TOOLS, TOOLS, arguments_for
 from aurora.paths import REPOSITORY_ROOT, RESOURCE_DIRECTORY
 from aurora.recording.common import STOP_COMMAND
 from aurora.robot.can_protocol import AXES
@@ -876,9 +876,7 @@ class WorkflowTools:
             command = [str(python), "-u"]
             command += [str(self.script_path(tool.module))] if tool.script else ["-m", tool.module]
             command += arguments
-            physical = key in {
-                "elbow_can", "robot_can_status", "robot_can_feedback", "robot_can_restart"
-            } or (key == "motor_test" and values.get("live"))
+            physical = key in ORIN_HOST_TOOLS or (key == "motor_test" and values.get("live"))
             credential = getattr(gui, "robot_orin_password", None) if physical else None
             password = credential.get() if credential is not None else ""
             if password:
@@ -893,11 +891,10 @@ class WorkflowTools:
         except (OSError, ValueError, KeyError) as error:
             messagebox.showerror("Check action settings", str(error), parent=dialog or gui.window)
             return False
-        if key == "robot_can_restart" and not messagebox.askyesno(
-            "Restart CAN",
-            f"Restart {values['channel']} on Orin?\n\n"
-            "Confirm that motor power is physically disconnected and the motor panel is closed. "
-            "A stalled CAN queue may contain earlier motion commands.",
+        if key in {"robot_can_start", "robot_can_restart"} and not messagebox.askyesno(
+            tool.title,
+            f"{tool.title} on Orin ({values['channel']})?\n\n"
+            "Confirm that motor power is physically disconnected and the motor panel is closed.",
             parent=dialog or gui.window,
         ):
             return False

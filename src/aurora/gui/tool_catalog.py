@@ -38,6 +38,10 @@ class Tool:
 DEMO = str(RESOURCE_DIRECTORY / "examples/simulation/demo")
 SOURCE = Setting("source", "Recording or trial", "--file", kind="recording")
 OUTPUT = Setting("output", "New output folder", "--output", kind="new_directory")
+ORIN_HOST_TOOLS = {
+    "elbow_can", "robot_can_status", "robot_can_feedback", "robot_can_restart",
+    "robot_can_start", "robot_orin_install",
+}
 SECONDS = Setting("seconds", "Capture time (seconds)", "--seconds", 8, "float", minimum=0.1)
 MODE = Setting(
     "mode",
@@ -532,10 +536,32 @@ TOOLS = {
         (
             Setting("host", "Orin SSH host", "--host", kind="text_optional"),
             Setting("channel", "CAN interface", "--interface", "can0"),
+            Setting("axes", "Axes", "--axes", (), "multi_optional", tuple(AXES)),
         ),
         (),
         "Listen for shoulder and elbow angle reports for three seconds. The check sends no commands.",
         prefix=("feedback",),
+    ),
+    "robot_can_start": Tool(
+        "Start CAN",
+        "aurora.robot.orin_connection",
+        (
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--interface", "can0"),
+        ),
+        (),
+        "Load the CAN drivers and configure the Jetson AGX Orin Developer Kit CAN0 pins at 1 Mbit/s.",
+        prefix=("start",),
+        hardware=True,
+    ),
+    "robot_orin_install": Tool(
+        "Install offline kit on Orin",
+        "aurora.robot.orin_connection",
+        (Setting("host", "Orin SSH host", "--host", kind="text_optional"),),
+        (),
+        "Copy and verify the current offline kit over SSH in the Orin account's home directory.",
+        prefix=("install",),
+        hardware=True,
     ),
     "orin_bundle": Tool(
         "Export offline Orin kit",
@@ -699,7 +725,7 @@ TOOLS = {
 def arguments_for(key: str, values: dict) -> list[str]:
     """Validate a desktop form and build arguments without shell parsing."""
     tool = TOOLS[key]
-    physical = key in {"elbow_can", "robot_can_status", "robot_can_feedback", "robot_can_restart"} or (
+    physical = key in ORIN_HOST_TOOLS or (
         key == "motor_test" and values.get("live")
     )
     if physical and not str(values.get("host", "")).strip():

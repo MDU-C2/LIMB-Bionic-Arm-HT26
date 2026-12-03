@@ -23,7 +23,8 @@ from aurora.gui.project_support import (
 )
 from aurora.gui.project_support import has_python_dependencies as _has_python_dependencies
 from aurora.paths import RESOURCE_DIRECTORY
-from aurora.robot.can_protocol import AXES
+
+ROBOT_BENCH_AXES = ("elbow", "updown", "upper")
 
 
 class ProjectTabsMixin:
@@ -95,6 +96,12 @@ class ProjectTabsMixin:
         deploy.grid(row=4, column=0, sticky="w", pady=(10, 0))
         ttk.Button(
             deploy,
+            text="Start CAN",
+            style="Accent.TButton",
+            command=lambda: self._run_robot_tool("robot_can_start"),
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            deploy,
             text="Check CAN status",
             style="Accent.TButton",
             command=lambda: self._run_robot_tool("robot_can_status"),
@@ -102,22 +109,29 @@ class ProjectTabsMixin:
         ttk.Button(
             deploy,
             text="Check CAN feedback",
-            command=lambda: self._run_robot_tool("robot_can_feedback"),
+            command=lambda: self._run_robot_tool("robot_can_feedback", axes=ROBOT_BENCH_AXES),
         ).pack(side="left", padx=(0, 8))
         ttk.Button(
             deploy,
             text="Restart CAN",
             command=lambda: self._run_robot_tool("robot_can_restart"),
         ).pack(side="left", padx=(0, 8))
+        kit = ttk.Frame(can, style="Card.TFrame")
+        kit.grid(row=5, column=0, sticky="w", pady=(8, 0))
         ttk.Button(
-            deploy,
+            kit,
+            text="Install offline kit on Orin",
+            command=lambda: self._run_robot_tool("robot_orin_install"),
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            kit,
             text="Export offline Orin kit",
             command=lambda: self.workflow.show_tool(
                 "orin_bundle", {"output": "AURORA-Orin-Offline.zip"}
             ),
         ).pack(side="left")
         ttk.Button(
-            deploy,
+            kit,
             text="Orin setup guide",
             command=lambda: self._open_existing(RESOURCE_DIRECTORY / "docs/orin.md"),
         ).pack(side="left", padx=8)
@@ -126,7 +140,7 @@ class ProjectTabsMixin:
             tab,
             4,
             "Encoder-free motor controls",
-            "Open the panel, then set the pose you choose as 0° using feedback from the connected axes.",
+            "Set the current pose as 0° once the connected axes report. Shoulder left/right is disabled.",
         )
         bench = ttk.Frame(motors, style="Card.TFrame")
         bench.grid(row=2, column=0, sticky="w")
@@ -159,7 +173,7 @@ class ProjectTabsMixin:
 
     def _open_live_robot_panel(self):
         self._run_robot_tool(
-            "motor_test", live=True, verified=tuple(AXES), feedback="estimated",
+            "motor_test", live=True, verified=ROBOT_BENCH_AXES, feedback="estimated",
             manual_zero=True,
         )
 

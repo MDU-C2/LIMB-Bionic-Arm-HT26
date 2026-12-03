@@ -8,6 +8,12 @@ and forward elbow feedback in its encoder mode.
 
 ## Copy the offline kit to Orin
 
+In **Robot**, enter the Orin SSH host and password or use an SSH key. With the
+live panel closed, click **Install offline kit on Orin** to copy and verify
+the current kit directly over the local connection.
+
+For manual file transfer:
+
 1. On the PC, open **Robot → Export offline Orin kit**. Copy
    `AURORA-Orin-Offline.zip` by USB or over the local link.
 2. In an Orin terminal signed in as the account the PC will use, go to the
@@ -23,7 +29,10 @@ and forward elbow feedback in its encoder mode.
    Python package installation. The app, recordings, simulation and
    ESP-IDF toolchain live on the PC.
 3. If CAN is already configured at 1 Mbit/s in normal mode, continue to the
-   local connection below. Otherwise, check the Jetson board and device tree
+   local connection below. On the Jetson AGX Orin Developer Kit, disconnect
+   motor power, close the live panel and click **Robot → Start CAN**. This
+   loads the Linux CAN drivers and sets the CAN0 header pins after a reboot.
+   For manual setup, check the Jetson board and device tree
    against `agx_setup_can.sh` in the kit. The script changes hardware pinmux
    and is specific to the supported Jetson AGX Orin configuration. For that
    configuration, with the appropriate admin permissions, run
@@ -85,8 +94,8 @@ the installed assembly.
 ## Check one controller at a time
 
 Use **Check CAN feedback** to listen for three seconds. Activity shows the CAN
-ID and frame count for each shoulder and elbow axis, plus the change in bus
-error counters during the check. Axes that are turned off show no valid frames.
+ID and frame count for each enabled shoulder and elbow axis, plus the change in
+bus error counters. The current bench setup leaves shoulder left/right disabled.
 
 1. With `elbow_can_test` flashed and the joint disconnected from motor power,
    run **Check elbow CAN**. Look for matching replies and unchanged error

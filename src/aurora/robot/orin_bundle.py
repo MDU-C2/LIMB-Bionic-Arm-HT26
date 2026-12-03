@@ -2,6 +2,7 @@
 """Export the small, offline AURORA kit for Orin."""
 
 import argparse
+from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -43,21 +44,30 @@ and requires elbow_can_test on the test board:
 """
 
 
-def build_bundle(output: Path) -> None:
+def bundle_bytes() -> bytes:
     scripts = RESOURCE_DIRECTORY / "scripts/orin"
     files = [
         Path(__file__).with_name("can_protocol.py"),
         *(scripts / name for name in ("robot_link.py", "test_elbow_can.py", "agx_setup_can.sh")),
     ]
-    sources = {path.name: path.read_bytes() for path in files}
+    contents = BytesIO()
+    with ZipFile(contents, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("README.txt", README)
+        for path in files:
+            data = path.read_bytes()
+            if path.suffix == ".sh":
+                data = data.replace(b"\r\n", b"\n")
+            archive.writestr(path.name, data)
+    return contents.getvalue()
+
+
+def build_bundle(output: Path) -> None:
+    data = bundle_bytes()
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("xb") as destination:
         try:
-            with ZipFile(destination, "w", compression=ZIP_DEFLATED) as archive:
-                archive.writestr("README.txt", README)
-                for name, source in sources.items():
-                    archive.writestr(name, source)
+            destination.write(data)
         except BaseException:
             destination.close()
             output.unlink()

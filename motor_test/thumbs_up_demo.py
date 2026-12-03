@@ -1,7 +1,7 @@
-"""Guarded full-arm demo: move every stepper axis, then make thumbs-up.
+"""Guarded demo: shoulder lift/rotation, elbow, wrist, then thumbs-up.
 
-The program starts in preview mode. Live SocketCAN requires every physical
-axis and the hand to have been verified separately on an unloaded test bench.
+Shoulder left/right is excluded. The program starts in preview mode. Live
+SocketCAN requires the demo axes and hand to have been verified separately.
 """
 
 import argparse
@@ -21,11 +21,12 @@ OPEN_WAIT_S = 4.2
 HAND_SPEED_DPS = 25.0
 FINGERS_STOP_ID = 0x161
 WRIST_STOP_ID = 0x160
+WRIST_ACTUATION_ID = 0x260
+DISABLED_ARM_STOP_IDS = (0x121,)
 
 # name: label, actuation ID, STOP ID, feedback ID, STOP-ack ID
 ARM_AXES = {
     'updown': ('Axel upp/ner', 0x220, 0x120, 0x4A2, 0x3A0),
-    'leftright': ('Axel sida/sida', 0x221, 0x121, 0x4A3, 0x3A1),
     'upper': ('Överarmsrotation', 0x222, 0x122, 0x4A1, 0x3A2),
     'elbow': ('Elbow / bicep', 0x240, 0x140, 0x4A0, 0x3A3),
 }
@@ -39,7 +40,7 @@ HAND_AXES = {
     'pinky': (0x265, 0.0, 90.0, 120.0, 90.0),
 }
 
-REQUIRED_VERIFICATIONS = frozenset((*ARM_AXES, 'hand'))
+REQUIRED_VERIFICATIONS = frozenset((*ARM_AXES, 'wrist', 'hand'))
 
 
 def arm_payload(target, speed):
@@ -67,6 +68,13 @@ def hand_payload(name, angle, speed):
     return struct.pack('<ff', angle, speed)
 
 
+def wrist_payload(angle, speed):
+    """Keep the demo wrist move within 0..10 degrees at arm demo speed."""
+    if angle < 0.0:
+        raise ValueError('Wrist demo target must be between 0 and 10 degrees.')
+    return arm_payload(angle, speed)
+
+
 def waypoint_targets(start, target, max_step=MAX_STEP_DEG):
     """Split an absolute move into targets no farther than max_step apart."""
     if not all(math.isfinite(value) for value in (start, target, max_step)):
@@ -82,11 +90,10 @@ def waypoint_targets(start, target, max_step=MAX_STEP_DEG):
     return points
 
 
-def build_motion_plan(updown, leftright, upper, elbow):
+def build_motion_plan(updown, upper, elbow):
     """Create the high-level one-motor-at-a-time show sequence."""
     targets = {
         'updown': updown,
-        'leftright': leftright,
         'upper': upper,
         'elbow': elbow,
     }
@@ -94,7 +101,6 @@ def build_motion_plan(updown, leftright, upper, elbow):
         arm_payload(target, MAX_ARM_SPEED_DPS)
     return [
         ('updown', [updown]),
-        ('leftright', [leftright, 0.0]),
         ('upper', [upper, 0.0]),
         ('elbow', [elbow]),
     ]
@@ -110,14 +116,16 @@ class DemoApp:
         self.preview_angles = {axis: 0.0 for axis in ARM_AXES}
         self.angle_text = {}
         self.running = False
+        self.elbow_stop_latched = False
+        # Wrist has no CAN feedback. Track only uninterrupted timed commands.
+        self.wrist_position_known = True
         self.phase = 'idle'
         self.deadline = 0.0
         self.arrival_time = 0.0
         self.wait_target = None
         self.stable_since = None
         self.motion_plan = build_motion_plan(
-            args.updown_target, args.leftright_target,
-            args.upper_target, args.elbow_target)
+            args.updown_target, args.upper_target, args.elbow_target)
         self.plan_index = 0
         self.current_axis = None
         self.axis_waypoints = []
@@ -125,14 +133,14 @@ class DemoApp:
         self.stop_axis = None
         self.stop_token = None
 
-        root.title('LIMB - Hela armen och tummen upp')
+        root.title('AURORA - Demo utan axel sida/sida')
         root.resizable(False, False)
         mode = 'LIVE CAN' if bus else 'PREVIEW - ingen CAN skickas'
         ttk.Label(root, text=mode, font=('TkDefaultFont', 14, 'bold')).grid(
             row=0, column=0, columnspan=4, padx=12, pady=12)
         ttk.Label(
             root,
-            text='En motor i taget: lyft → sida → rotation → elbow → tummen upp',
+            text='En motor i taget: lyft → rotation → elbow → wrist → tummen upp (utan sida/sida)',
         ).grid(row=1, column=0, columnspan=4, pady=4)
 
         for row, (axis, config) in enumerate(ARM_AXES.items(), start=2):
@@ -144,7 +152,7 @@ class DemoApp:
             self.angle_text[axis] = value
 
         self.status = tk.StringVar(
-            value='Redo. Verifiera varje motor separat före hela demon.')
+            value='Redo. Wrist startar på logiskt 0° efter kortets omstart; ingen wrist-återkoppling.')
         ttk.Label(root, textvariable=self.status, wraplength=680).grid(
             row=6, column=0, columnspan=4, padx=12, pady=8)
         ttk.Button(root, text='STARTA HELA DEMON', command=self.start).grid(
@@ -192,6 +200,12 @@ class DemoApp:
         if self.running:
             messagebox.showwarning('Demon kör', 'Stoppa pågående demo först.')
             return
+        if self.bus is not None and (self.elbow_stop_latched or not self.wrist_position_known):
+            messagebox.showerror(
+                'Omstart krävs',
+                'Återställ armens referensläge, starta om elbow- och handkortet '
+                'och starta om programmet före nästa demo.')
+            return
         if self.bus is not None and not REQUIRED_VERIFICATIONS.issubset(
                 self.args.verified):
             missing = sorted(REQUIRED_VERIFICATIONS - set(self.args.verified))
@@ -207,9 +221,10 @@ class DemoApp:
             return
         target_text = ', '.join(
             f'{axis}={goals[0]:+g}°' for axis, goals in self.motion_plan)
+        target_text += f', wrist={self.args.wrist_target:g}° → 0° (utan återkoppling)'
         if not messagebox.askyesno(
                 'Starta alla motorer',
-                'Bekräfta att alla riktningar är provade, armen är obelastad '
+                'Bekräfta att demots riktningar är provade, armen är obelastad '
                 'och fysisk strömavstängning är redo.\n\n'
                 + target_text + '\n\nStarta sekvensen?'):
             return
@@ -255,7 +270,7 @@ class DemoApp:
 
     def begin_next_axis(self):
         if self.plan_index >= len(self.motion_plan):
-            self.begin_thumbs_up()
+            self.begin_wrist()
             return
         axis, high_level_targets = self.motion_plan[self.plan_index]
         if self.bus is not None and not self.fresh_feedback(axis):
@@ -311,6 +326,8 @@ class DemoApp:
         self.stop_token = struct.pack('<I', secrets.randbelow(0xFFFFFFFF) + 1)
         try:
             self.send(ARM_AXES[axis][2], self.stop_token)
+            if axis == 'elbow' and self.bus is not None:
+                self.elbow_stop_latched = True
         except Exception as exc:
             self.abort(f'{axis} STOPP MISSLYCKADES: {exc}. BRYT STRÖMMEN!')
             return
@@ -328,6 +345,26 @@ class DemoApp:
         self.stop_axis = None
         self.stop_token = None
         self.begin_next_axis()
+
+    def begin_wrist(self):
+        self.wrist_targets = [self.args.wrist_target, 0.0]
+        self.wrist_angle = 0.0
+        self.send_next_wrist_target()
+
+    def send_next_wrist_target(self):
+        if not self.wrist_targets:
+            self.send(WRIST_STOP_ID)
+            self.wrist_position_known = True
+            self.begin_thumbs_up()
+            return
+        target = self.wrist_targets.pop(0)
+        self.wrist_position_known = False
+        self.send(WRIST_ACTUATION_ID, wrist_payload(target, self.args.speed))
+        self.phase = 'wrist_move'
+        self.deadline = time.monotonic() + abs(target - self.wrist_angle) / self.args.speed + 0.6
+        self.wrist_angle = target
+        self.status.set(f'Steg 5/6: wrist → {target:g}° (tidsstyrt, ingen återkoppling).')
+        self.log('Wrist: väntar beräknad rörelsetid; fysisk position bekräftas inte.')
 
     def begin_thumbs_up(self):
         try:
@@ -348,9 +385,11 @@ class DemoApp:
             token = struct.pack('<I', secrets.randbelow(0xFFFFFFFF) + 1)
             try:
                 self.send(config[2], token)
+                if axis == 'elbow' and self.bus is not None:
+                    self.elbow_stop_latched = True
             except Exception as exc:
                 errors.append(f'{axis}: {exc}')
-        for can_id in (FINGERS_STOP_ID, WRIST_STOP_ID):
+        for can_id in (*DISABLED_ARM_STOP_IDS, FINGERS_STOP_ID, WRIST_STOP_ID):
             try:
                 self.send(can_id)
             except Exception as exc:
@@ -425,10 +464,12 @@ class DemoApp:
             elif self.running and self.phase == 'stop_ack' and now >= self.deadline:
                 self.abort(
                     f'Inget STOPP-kvitto från {self.stop_axis}. BRYT STRÖMMEN!')
+            elif self.running and self.phase == 'wrist_move' and now >= self.deadline:
+                self.send_next_wrist_target()
             elif self.running and self.phase == 'gesture' and now >= self.deadline:
                 self.running = False
                 self.phase = 'idle'
-                self.status.set('DEMO KLAR: alla armmotorer har rört sig, tummen upp.')
+                self.status.set('DEMO KLAR: lyft, rotation, elbow, wrist och tummen upp. Sida/sida utesluten.')
                 self.log('DEMO KLAR')
         except Exception as exc:
             self.abort(f'Oväntat fel: {exc}')
@@ -447,17 +488,17 @@ def parse_args():
     parser.add_argument('--live', action='store_true', help='Send on SocketCAN.')
     parser.add_argument('--channel', default='can0')
     parser.add_argument(
-        '--verified', nargs='+', choices=[*ARM_AXES, 'hand'], default=[])
+        '--verified', nargs='+', choices=[*ARM_AXES, 'wrist', 'hand'], default=[])
     parser.add_argument('--updown-target', type=float, default=10.0)
-    parser.add_argument('--leftright-target', type=float, default=3.0)
+    parser.add_argument('--wrist-target', type=float, default=3.0)
     parser.add_argument('--upper-target', type=float, default=3.0)
     parser.add_argument('--elbow-target', type=float, default=5.0)
     parser.add_argument('--speed', type=float, default=1.0)
     args = parser.parse_args()
     try:
         build_motion_plan(
-            args.updown_target, args.leftright_target,
-            args.upper_target, args.elbow_target)
+            args.updown_target, args.upper_target, args.elbow_target)
+        wrist_payload(args.wrist_target, args.speed)
         arm_payload(0.0, args.speed)
     except ValueError as exc:
         parser.error(str(exc))
@@ -475,7 +516,7 @@ def main():
         if not messagebox.askyesno(
                 'Banksäkerhet',
                 'Bekräfta: encoderfri testfirmware, obelastad arm, ingen person '
-                'fastsatt, alla riktningar provade och ett oberoende fysiskt '
+                'fastsatt, demots riktningar provade och ett oberoende fysiskt '
                 'nödstopp.\n\nFortsätt live?'):
             root.destroy()
             return

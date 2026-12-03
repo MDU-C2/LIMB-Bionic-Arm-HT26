@@ -1,4 +1,4 @@
-"""LIMB manual CAN panel. Starts in simulation; live mode requires verified firmware.
+"""AURORA manual CAN panel. Starts in simulation; live mode requires verified firmware.
 Python 3 + Tkinter; python-can only required for live SocketCAN on Jetson.
 """
 import argparse
@@ -15,8 +15,25 @@ AXES = {
     'updown': ('Shoulder up/down', 0x220, 0x120, 0x4A2),
     'leftright': ('Shoulder left/right', 0x221, 0x121, 0x4A3),
     'upper': ('Upper arm rotation', 0x222, 0x122, 0x4A1),
+    'wrist': ('Wrist', 0x260, 0x160, None),
+    'thumb': ('Thumb', 0x261, 0x162, None),
+    'index': ('Index', 0x262, 0x163, None),
+    'middle': ('Middle', 0x263, 0x164, None),
+    'ring': ('Ring', 0x264, 0x165, None),
+    'pinky': ('Pinky', 0x265, 0x166, None),
 }
 
+# Logical angle/speed limits from robot_hand_motor_module/main/main.c.
+# These servos publish neither position feedback nor STOP acknowledgements.
+SERVO_LIMITS = {
+    'wrist': (0.0, 140.0, 100.0),
+    'thumb': (0.0, 30.0, 40.0),
+    'index': (0.0, 85.0, 40.0),
+    'middle': (0.0, 90.0, 40.0),
+    'ring': (0.0, 50.0, 40.0),
+    'pinky': (0.0, 90.0, 120.0),
+}
+FINGERS_STOP_ID = 0x161
 MAX_ABS_TARGET_DEG = 10.0
 MAX_STEP_DEG = 5.0
 STOP_ACK_TIMEOUT_S = 1.0
@@ -35,16 +52,40 @@ def payload(target, speed):
     return struct.pack('<ff', target, speed)
 
 
+def command_payload(key, target, speed, *, live=False, readings=None, now=None):
+    if key in SERVO_LIMITS:
+        minimum, maximum, max_speed = SERVO_LIMITS[key]
+        if not math.isfinite(target) or not minimum <= target <= maximum:
+            raise ValueError(f'{key}: target must be {minimum:g} to {maximum:g} degrees.')
+        if not math.isfinite(speed) or not 0 < speed <= max_speed:
+            raise ValueError(f'{key}: speed must be >0 to {max_speed:g} deg/s.')
+        return struct.pack('<ff', target, speed)
+    data = payload(target, speed)
+    if abs(target) > MAX_ABS_TARGET_DEG:
+        raise ValueError(f'{key}: target must stay within +/-{MAX_ABS_TARGET_DEG:g} degrees of boot zero.')
+    if live:
+        measured, stamp = (readings or {}).get(key, (math.nan, 0))
+        now = time.monotonic() if now is None else now
+        if not math.isfinite(measured) or now - stamp > 1.5:
+            raise ValueError(f'{key}: missing fresh joint-angle feedback.')
+        if abs(target - measured) > MAX_STEP_DEG:
+            raise ValueError(f'{key}: target must be within {MAX_STEP_DEG:g} degrees of feedback.')
+    return data
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--live', action='store_true')
     p.add_argument('--channel', default='can0')
-    p.add_argument('--verified', nargs='+', choices=['elbow', 'upper', 'updown', 'leftright'], default=[])
+    p.add_argument('--verified', nargs='+', choices=[*AXES, 'hand'], default=[],
+                   help='Tested axes; hand enables all five fingers, wrist is separate.')
     a = p.parse_args()
+    if 'hand' in a.verified:
+        a.verified.extend(key for key in SERVO_LIMITS if key != 'wrist')
     if a.live and not a.verified:
         p.error('Live mode requires --verified with bench-validated axes.')
     root = tk.Tk()
-    root.title('LIMB - Manual CAN Motor Test')
+    root.title('AURORA - Manual CAN Motor Test')
     root.resizable(False, False)
     bus = None
     can = None
@@ -60,10 +101,11 @@ def main():
     for col, title in enumerate(('Motor', 'Estimated (deg)', 'Target (deg)', 'Speed (deg/s)', 'Stop')):
         ttk.Label(root, text=title).grid(row=1, column=col, padx=8)
     fields, readings = {}, {}
-    status = tk.StringVar(value='Select motors. Targets are relative to the boot position (0 deg).')
+    status = tk.StringVar(value='Arm: boot-relative degrees. Servos: calibrated logical degrees, no feedback. Auto STOP after 7 s.')
     log = tk.Text(root, width=86, height=9, state='disabled')
     active = set()
     pending_stops = {}
+    latched_stops = set()
     stop_timer = None
     def write(s):
         log.configure(state='normal'); log.insert('end', s+'\n'); log.see('end'); log.configure(state='disabled')
@@ -83,6 +125,11 @@ def main():
                 active.discard(key)
                 if token:
                     pending_stops[key] = (token, time.monotonic() + STOP_ACK_TIMEOUT_S)
+                if key == 'elbow' and bus:
+                    latched_stops.add(key)
+                    write('Elbow STOP latched: restore reference pose, reboot elbow board and restart panel before another elbow test.')
+                elif key in SERVO_LIMITS:
+                    write(f'{key}: STOP sent without firmware acknowledgement.' if bus else f'{key}: STOP previewed.')
             except Exception as exc:
                 failed.append(key); write(f'STOP TX FAILED {key}: {exc}')
         if failed:
@@ -97,11 +144,23 @@ def main():
         stop_timer = None
         if active:
             stop(list(active))
+    def stop_all():
+        stop(AXES)
+        try:
+            send(FINGERS_STOP_ID, b'')
+        except Exception as exc:
+            write(f'FINGER STOP TX FAILED: {exc}')
+            status.set('STOP failed: use physical power cutoff!')
+
     for row, (key, (label, _, _, _)) in enumerate(AXES.items(), 2):
         selected = tk.BooleanVar(value=False)
-        current = tk.StringVar(value='--' if bus else '0.0 (demo)')
+        current = tk.StringVar(value=('No feedback' if key in SERVO_LIMITS else
+                                      '--' if bus else '0.0 (demo)'))
         target = tk.StringVar(value='3.0')
-        speed = tk.StringVar(value='1.0')
+        speed = tk.StringVar(value='25.0' if key in SERVO_LIMITS else '1.0')
+        if key in SERVO_LIMITS:
+            minimum, maximum, max_speed = SERVO_LIMITS[key]
+            label += f' ({minimum:g}..{maximum:g} deg, max {max_speed:g}/s)'
         cb = ttk.Checkbutton(root, text=label, variable=selected)
         cb.grid(row=row, column=0, sticky='w', padx=8, pady=5)
         if bus and key not in a.verified:
@@ -120,16 +179,11 @@ def main():
             for key, (sel, _, tgt, vel) in fields.items():
                 if not sel.get(): continue
                 target, speed = float(tgt.get()), float(vel.get())
-                data = payload(target, speed)
+                if key in latched_stops:
+                    raise ValueError('Elbow STOP is latched. Restore reference pose, reboot elbow board and restart panel.')
                 if bus:
                     if key not in a.verified: raise ValueError(f'{key}: not verified.')
-                    measured, stamp = readings.get(key, (math.nan, 0))
-                    if not math.isfinite(measured) or time.monotonic()-stamp > 1.5:
-                        raise ValueError(f'{key}: missing fresh joint-angle feedback.')
-                    if abs(target-measured) > MAX_STEP_DEG:
-                        raise ValueError(f'{key}: target must be within {MAX_STEP_DEG:g} degrees of feedback.')
-                if abs(target) > MAX_ABS_TARGET_DEG:
-                    raise ValueError(f'{key}: target must stay within +/-{MAX_ABS_TARGET_DEG:g} degrees of boot zero.')
+                data = command_payload(key, target, speed, live=bus is not None, readings=readings)
                 commands.append((key, data))
             if not commands: raise ValueError('Select at least one motor.')
         except ValueError as exc:
@@ -175,13 +229,14 @@ def main():
             except Exception as exc:
                 write(f'RX error: {exc}'); stop(list(active))
         root.after(100, poll)
-    ttk.Button(root, text='START SELECTED', command=start).grid(row=6, column=0, columnspan=2, sticky='ew', padx=8, pady=8)
-    ttk.Button(root, text='STOP ALL', command=lambda: stop(AXES)).grid(row=6, column=2, columnspan=3, sticky='ew', padx=8, pady=8)
-    ttk.Label(root, textvariable=status, wraplength=600).grid(row=7, column=0, columnspan=5, pady=6)
-    log.grid(row=8, column=0, columnspan=5, padx=8, pady=8)
+    controls_row = len(AXES) + 2
+    ttk.Button(root, text='START SELECTED', command=start).grid(row=controls_row, column=0, columnspan=2, sticky='ew', padx=8, pady=8)
+    ttk.Button(root, text='STOP ALL', command=stop_all).grid(row=controls_row, column=2, columnspan=3, sticky='ew', padx=8, pady=8)
+    ttk.Label(root, textvariable=status, wraplength=700).grid(row=controls_row + 1, column=0, columnspan=5, pady=6)
+    log.grid(row=controls_row + 2, column=0, columnspan=5, padx=8, pady=8)
     def close():
         if bus:
-            stop(AXES); bus.shutdown()
+            stop_all(); bus.shutdown()
         root.destroy()
     root.protocol('WM_DELETE_WINDOW', close)
     root.after(100, poll)

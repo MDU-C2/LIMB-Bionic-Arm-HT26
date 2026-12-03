@@ -18,6 +18,8 @@ Camera (OAK-D Lite) ┘
 | `vision.py`                   | Processes arm positions, joint angles and finger tracking.            |
 | `sensor_state.py`             | Defines the output data structures shared with future sensor fusion.  |
 | `reconstruct_timestamps.py`   | Reads the shared time reference and checks sample timestamps. |
+| `validate_preprocessing.py`   | Runs quality reports, camera checks and filter comparisons. |
+| `test_preprocessing.py`       | Runs preprocessing regression tests. |
 
 
 ## Preprocessing
@@ -36,19 +38,21 @@ Camera (OAK-D Lite) ┘
 
 ## How to Run
 
-Install plotting support if needed: `python -m pip install matplotlib`
-From the project root, run:
+Install plotting support if needed with `python -m pip install matplotlib`.
+Run the examples from the repository root with explicit data paths to use
+the root-level `outputs/` directory.
 
 ```bash
-python Preprocessing/main.py
+python Software/Preprocessing/main.py --recordings outputs/recordings --output outputs/processed
 ```
 | Menu | Action |
 |---|---|
 | **1. Preview EMG + IMU**      | Compare raw and filtered EMG, acceleration and gyroscope signals for both IMUs. |
 | **2. Preview camera**         | Compare raw/filtered shoulder, elbow and wrist XYZ, inspect finger curl, its velocity and tracking validity. |
-| **3. Process one recording**  | Select a subject/trial and save processed data, plots and a summary. |
-| **4. Process all recordings** | Process all discovered trials and save their outputs. |
-| **5. Exit**                   | Close the program. |
+| **3. Preview IMU orientation** | Inspect the estimated orientation of both IMUs. |
+| **4. Process one recording**  | Select a subject/trial and save processed data, plots and a summary. |
+| **5. Process all recordings** | Process all discovered trials and save their outputs. |
+| **6. Exit**                   | Close the program. |
 
 Camera XYZ preview is shown as **displacement from the first valid point (cm)** in the updated local plotting code; saved 3D positions remain in metres.
 
@@ -56,18 +60,16 @@ The EMG/IMU preview and its saved PNG default to the shared timestamp interval
 of EMG, IMU0 and IMU1. Time zero is the latest first valid sample. The figure
 shows only recorded points in the overlap and displays the trial-time bounds in
 its title. Internal gaps stay visible. To see the full trial clock and any
-negative times, run `python Preprocessing/main.py --emg-imu-time-axis trial`.
+negative times, add `--emg-imu-time-axis trial` to the launch command.
 CSV and JSONL exports retain the recorded timestamps in nanoseconds.
 
 ## Technical Information
 ### Folder structure
 ```text
 project/
-├── Preprocessing/
-│   ├── main.py
-│   ├── filters.py
-│   ├── vision.py
-│   └── sensor_state.py
+├── Software/
+│   ├── Preprocessing/
+│   └── Sensor_Fusion/
 └── outputs/
     ├── recordings/SXX/TXXX.../
     │   ├── ble/emg.csv, imu.csv
@@ -232,9 +234,9 @@ Run the regular preprocessing menu with a shoulder mode and, if needed, explicit
 recording and export directories.
 
 ```powershell
-python Preprocessing/main.py --help
-python Preprocessing/main.py
-python Preprocessing/validate_preprocessing.py shoulder --recordings outputs/recordings --subject S100
+python Software/Preprocessing/main.py --help
+python Software/Preprocessing/main.py --recordings outputs/recordings --output outputs/processed
+python Software/Preprocessing/validate_preprocessing.py shoulder --recordings outputs/recordings --output outputs/validation/shoulder --subject S100
 ```
 
 - `limited` is the default, with a 5 cm radius in 3D around the reference.
@@ -276,9 +278,9 @@ The validation plots and CSV compare angle availability and segment lengths.
 ## EMA parameter sweeps
 
 ```powershell
-python Preprocessing/validate_preprocessing.py filters --recordings outputs/recordings --subject S100
-python Preprocessing/validate_preprocessing.py filters --recordings outputs/recordings --interactive
-python Preprocessing/validate_preprocessing.py filters --recordings outputs/recordings --subject S100 --emg T007 T023 T026 --imu T001 T013 T016
+python Software/Preprocessing/validate_preprocessing.py filters --recordings outputs/recordings --output outputs/validation/filter_comparison --subject S100
+python Software/Preprocessing/validate_preprocessing.py filters --recordings outputs/recordings --output outputs/validation/filter_comparison --interactive
+python Software/Preprocessing/validate_preprocessing.py filters --recordings outputs/recordings --output outputs/validation/filter_comparison --subject S100 --emg T007 T023 T026 --imu T001 T013 T016
 ```
 
 The six figures and `filter_metrics.csv` are written under
@@ -313,7 +315,7 @@ these comparisons as descriptive rather than as S100 validation.
 
 ```powershell
 $legacy = 'Software/Human_Arm/Hardware Test/recordings'
-python Preprocessing/validate_preprocessing.py filters `
+python Software/Preprocessing/validate_preprocessing.py filters `
   --hardware-test-emg "$legacy/recording_2026-10-04_21-32-39_896021.csv" "$legacy/recording_2026-10-04_21-39-10_464419.csv" "$legacy/recording_2026-10-05_13-54-12_243718.csv" `
   --hardware-test-imu "$legacy/recording_2026-10-05_10-13-24_324997.csv" "$legacy/recording_2026-10-05_11-49-22_643662.csv" "$legacy/recording_2026-10-05_13-13-14_293288.csv" `
   --output outputs/validation/filter_comparison/hardware_test
@@ -371,7 +373,7 @@ Run the code tests from the project root. They use small fixtures and do not
 need the trial recordings. The terminal prints each test name and the final total.
 
 ```powershell
-python Preprocessing/test_preprocessing.py -v
+python Software/Preprocessing/test_preprocessing.py -v
 ```
 
 For data validation, first export the trials with `main.py` if processed CSVs
@@ -379,7 +381,7 @@ are unavailable. In the interactive menu, choose **5. Process all recordings**.
 Then run the complete validation suite for the selected subject.
 
 ```powershell
-python Preprocessing/validate_preprocessing.py all --subject S100
+python Software/Preprocessing/validate_preprocessing.py all --subject S100 --recordings outputs/recordings --processed outputs/processed --output outputs/validation
 Get-Content outputs/validation/validation_run.json
 ```
 
@@ -402,7 +404,7 @@ Individual commands are `overview`, `emg`, `imu`, `shoulder`, `geometry` and
 and accepts `--save` or `--output` for a file.
 
 ```powershell
-python Preprocessing/validate_preprocessing.py --help
-python Preprocessing/validate_preprocessing.py imu --subject S100 --plot
-python Preprocessing/validate_preprocessing.py geometry path/to/pose.json --save
+python Software/Preprocessing/validate_preprocessing.py --help
+python Software/Preprocessing/validate_preprocessing.py imu --subject S100 --plot --recordings outputs/recordings --processed outputs/processed --output outputs/validation/imu
+python Software/Preprocessing/validate_preprocessing.py geometry path/to/pose.json --save
 ```

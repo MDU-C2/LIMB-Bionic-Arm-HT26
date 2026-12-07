@@ -4,6 +4,7 @@
 #include "can_driver.h"
 #include "driver/gpio.h"
 #include "driver/spi_slave.h"
+#include "driver/twai.h"
 #include "elbow_feedback.h"
 #include "encoder.h"
 
@@ -158,6 +159,26 @@ static stepper_control_handle_t s_elbow_stepper_handle = {0};
 static QueueHandle_t s_elbow_feedback_queue;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
+static void log_can_status(void) {
+  twai_status_info_t status;
+  const esp_err_t err = twai_get_status_info(&status);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Could not read TWAI status: %s", esp_err_to_name(err));
+    return;
+  }
+
+  ESP_LOGW(TAG,
+           "TWAI status: state=%d msgs_to_tx=%" PRIu32 " msgs_to_rx=%" PRIu32
+           " tx_error_counter=%" PRIu32 " rx_error_counter=%" PRIu32
+           " tx_failed_count=%" PRIu32 " arb_lost_count=%" PRIu32
+           " bus_error_count=%" PRIu32 " rx_missed_count=%" PRIu32
+           " rx_overrun_count=%" PRIu32,
+           (int)status.state, status.msgs_to_tx, status.msgs_to_rx,
+           status.tx_error_counter, status.rx_error_counter,
+           status.tx_failed_count, status.arb_lost_count, status.bus_error_count,
+           status.rx_missed_count, status.rx_overrun_count);
+}
+
 static void can_rx_task([[maybe_unused]] void* pvParameter) {
   uint8_t msg_rx[CAN_MAX_MESSAGE_SIZE];
   uint8_t rx_len = CAN_MAX_MESSAGE_SIZE;
@@ -287,6 +308,7 @@ static void imu_task([[maybe_unused]] void* pvParameter) {
       kMinCanErrorCountPerLogging = 100,
     };
     if (can_error_count_since_last_log > kMinCanErrorCountPerLogging) {
+      log_can_status();
       can_error_count += can_error_count_since_last_log;
       can_error_count_since_last_log = 0;
       ESP_LOGW(TAG, "CAN errors: %" PRIu32 ", last_error: %s", can_error_count,
@@ -403,6 +425,7 @@ static void publish_elbow_angle(JointAngle angle) {
                            (uint8_t*)&can_angle, sizeof(can_angle), 0);
   static unsigned int can_errors_count = 0;
   if (err != ESP_OK && can_errors_count++ % 100 == 0) {
+    log_can_status();
     ESP_LOGW(TAG,
              "Error sending elbow status over CAN (%s), total error count %u",
              esp_err_to_name(err), can_errors_count);

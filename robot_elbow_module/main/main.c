@@ -317,11 +317,33 @@ static void imu_task([[maybe_unused]] void* pvParameter) {
   }
 }
 
-[[maybe_unused]]
-static void reenable_can_task([[maybe_unused]] void* pvParameter) {
+static void can_alert_task([[maybe_unused]] void* arg) {
+  const TickType_t tx_log_interval = pdMS_TO_TICKS(1000);
+  TickType_t last_tx_log = 0;
+  bool logged_tx_success = false;
+
   while (true) {
-    can_automatically_reenable_on_bus_off();
-    vTaskDelay(pdMS_TO_TICKS(10));
+    uint32_t alerts = 0;
+    ESP_ERROR_CHECK_WITHOUT_ABORT(twai_read_alerts(&alerts, portMAX_DELAY));
+
+#if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
+    if (alerts & TWAI_ALERT_BUS_OFF) {
+      ESP_LOGW(TAG, "CAN bus in Bus Off state");
+      ESP_ERROR_CHECK_WITHOUT_ABORT(twai_initiate_recovery());
+    } else if (alerts & TWAI_ALERT_BUS_RECOVERED) {
+      ESP_LOGW(TAG, "CAN bus recovered from Bus Off state");
+      ESP_ERROR_CHECK_WITHOUT_ABORT(twai_start());
+    }
+#endif
+
+    if (alerts & TWAI_ALERT_TX_SUCCESS) {
+      const TickType_t now = xTaskGetTickCount();
+      if (!logged_tx_success || now - last_tx_log >= tx_log_interval) {
+        ESP_LOGI(TAG, "TWAI TX success: CAN frame transmitted and ACKed");
+        logged_tx_success = true;
+        last_tx_log = now;
+      }
+    }
   }
 }
 
@@ -591,6 +613,11 @@ void app_main(void) {
                esp_err_to_name(err));
       abort();
     }
+    uint32_t enabled_alerts = TWAI_ALERT_TX_SUCCESS;
+#if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
+    enabled_alerts |= TWAI_ALERT_BUS_OFF | TWAI_ALERT_BUS_RECOVERED;
+#endif
+    ESP_ERROR_CHECK(twai_reconfigure_alerts(enabled_alerts, NULL));
     ESP_LOGI(TAG, "CAN initialized (TX=%d, RX=%d, %d baud)", CAN_TX_PIN,
              CAN_RX_PIN, CAN_BAUDRATE);
   }
@@ -664,17 +691,14 @@ void app_main(void) {
     }
   }
 
-#if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
   {
-    BaseType_t err =
-        xTaskCreate(reenable_can_task, "reenable_can_task", TASK_STACK_DEPTH,
-                    NULL, TASK_CAN_RX_PRIORITY + 1, NULL);
+    BaseType_t err = xTaskCreate(can_alert_task, "can_alerts", TASK_STACK_DEPTH,
+                                 NULL, TASK_CAN_RX_PRIORITY + 1, NULL);
     if (err != pdPASS) {
-      ESP_LOGE(TAG, "Failed to create reenable_can_task, err code: %ld", (long)err);
+      ESP_LOGE(TAG, "Failed to create can_alerts task, err code: %ld", (long)err);
       abort();
     }
   }
-#endif
 
 #if CONFIG_IMU_ENABLED
   if (imu_pins_assigned) {

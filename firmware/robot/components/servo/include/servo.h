@@ -56,6 +56,8 @@ typedef enum {
 
 // Function declarations
 esp_err_t servo_led_init(const servo_config_t* servos, size_t servos_size);
+esp_err_t servo_led_init_at_minimum(const servo_config_t* servos, size_t servos_size);
+esp_err_t servo_stop_motion(const servo_config_t* servo);
 void servo_move_to_angle(const servo_config_t* servo, float angle);
 void servo_fade_to_angle(const servo_config_t* servo, float angle,
                          uint32_t fade_ms);

@@ -1,5 +1,6 @@
 #include "servo.h"
 
+#include <limits.h>
 #include <math.h>
 
 #include "driver/gpio.h"
@@ -48,7 +49,8 @@ uint16_t angle_to_pulse_width(const servo_config_t* servo, float angle_deg) {
 }
 
 // Initialize all servos
-esp_err_t servo_led_init(const servo_config_t* servos, size_t servos_size) {
+static esp_err_t servo_led_init_impl(const servo_config_t* servos, size_t servos_size,
+                                    bool start_at_minimum) {
   if (servos_size > LIMB_ARR_LEN(s_servo_configs)) {
     ESP_LOGE(TAG, "Tried to initialize more servos than are supported (%u)",
              LIMB_ARR_LEN(s_servo_configs));
@@ -87,12 +89,13 @@ esp_err_t servo_led_init(const servo_config_t* servos, size_t servos_size) {
 
   ESP_LOGI(TAG, "All channels configured, setting initial positions");
 
-  // Initialize all servos to their center position.
+  // The hand demo uses logical minimum as its wrist reference.
   for (int i = 0; i < servos_size; i++) {
     const servo_config_t* servo = &servos[i];
-    const float mid_angle =
-        servo->min_angle + ((servo->max_angle - servo->min_angle) / 2.F);
-    servo_move_to_angle(servo, mid_angle);  // Start at center position
+    const float initial_angle = start_at_minimum
+                                    ? servo->min_angle
+                                    : (servo->min_angle + servo->max_angle) / 2.F;
+    servo_move_to_angle(servo, initial_angle);
     vTaskDelay(pdMS_TO_TICKS(50));  // Small delay between servo movements
   }
 
@@ -101,9 +104,22 @@ esp_err_t servo_led_init(const servo_config_t* servos, size_t servos_size) {
     s_servo_configs[i] = servos[i];
   }
 
-  ESP_LOGI(TAG, "All servos initialized at neutral position");
+  ESP_LOGI(TAG, "All servos initialized");
   // vTaskDelay(pdMS_TO_TICKS(2000));
   return ESP_OK;
+}
+
+esp_err_t servo_led_init(const servo_config_t* servos, size_t servos_size) {
+  return servo_led_init_impl(servos, servos_size, false);
+}
+
+esp_err_t servo_led_init_at_minimum(const servo_config_t* servos, size_t servos_size) {
+  return servo_led_init_impl(servos, servos_size, true);
+}
+
+/* Christian Mokhtar, Majd */
+esp_err_t servo_stop_motion(const servo_config_t* servo) {
+  return ledc_fade_stop(LEDC_LOW_SPEED_MODE, servo->ledc_channel);
 }
 
 void servo_move_to_angle_with_speed(const servo_config_t* servo, float angle,
@@ -124,8 +140,12 @@ void servo_move_to_angle_with_speed(const servo_config_t* servo, float angle,
   if (abs_angle_diff < deadband) {
     return;
   }
-  const uint16_t time_to_move_ms =
-      (uint16_t)(abs_angle_diff / clamped_speed.dps * 1000.F);
+  const float duration_ms = abs_angle_diff / clamped_speed.dps * 1000.F;
+  if (!isfinite(duration_ms) || duration_ms > INT_MAX / 2) {
+    ESP_LOGW(TAG, "Servo travel time is out of range");
+    return;
+  }
+  const int time_to_move_ms = (int)fmaxf(1.F, duration_ms);
 
   const ledc_channel_t channel = servo->ledc_channel;
 
@@ -530,7 +550,7 @@ void start_calibration_mode(void) {
   ESP_LOGI(TAG, "=== CALIBRATION COMPLETE ===");
   ESP_LOGI(TAG, "Final calibration values:");
   for (int i = 0; i < LIMB_ARR_LEN(s_servo_configs); i++) {
-    ESP_LOGI(TAG, "%s: Min=%d°, Max=%d°", s_servo_configs[i].name,
+    ESP_LOGI(TAG, "%s: Min=%.2f°, Max=%.2f°", s_servo_configs[i].name,
              s_servo_configs[i].min_angle, s_servo_configs[i].max_angle);
   }
 }

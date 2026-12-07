@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
 from aurora.gui.project_support import console_python, has_python_dependencies, project_path
+from aurora.gui.project_tabs import ROBOT_MONITOR_KEY
 from aurora.gui.tool_catalog import ORIN_HOST_TOOLS, TOOLS, arguments_for
 from aurora.paths import REPOSITORY_ROOT, RESOURCE_DIRECTORY
 from aurora.recording.common import STOP_COMMAND
@@ -22,6 +23,7 @@ COOPERATIVE_MODULES = frozenset(
     (
         "aurora.gui.tool_jobs",
         "aurora.robot.motor_test",
+        "aurora.robot.robot_demo",
         "aurora.robot.orin_bundle",
         "aurora.robot.orin_connection",
         "aurora.simulation.dmp.experiment",
@@ -257,7 +259,7 @@ class WorkflowTools:
         ttk.Button(
             self.pages["firmware"],
             text="Open Robot firmware controls",
-            command=lambda: gui.notebook.select(gui.tabs["robot"]),
+            command=lambda: gui._open_robot_firmware(),
         ).grid(row=0, column=0, sticky="w")
         diagnostics = self.pages["diagnostics"]
         ttk.Label(diagnostics, text="Choose a focused check", style="PageTitle.TLabel").grid(
@@ -876,7 +878,9 @@ class WorkflowTools:
             command = [str(python), "-u"]
             command += [str(self.script_path(tool.module))] if tool.script else ["-m", tool.module]
             command += arguments
-            physical = key in ORIN_HOST_TOOLS or (key == "motor_test" and values.get("live"))
+            physical = key in ORIN_HOST_TOOLS or (
+                key in {"motor_test", "robot_demo"} and values.get("live")
+            )
             credential = getattr(gui, "robot_orin_password", None) if physical else None
             password = credential.get() if credential is not None else ""
             if password:
@@ -893,8 +897,10 @@ class WorkflowTools:
             return False
         if key in {"robot_can_start", "robot_can_restart"} and not messagebox.askyesno(
             tool.title,
-            f"{tool.title} on Orin ({values['channel']})?\n\n"
-            "Confirm that motor power is physically disconnected and the motor panel is closed.",
+            f"{tool.title} interrupts CAN on Orin ({values['channel']}).\n\n"
+            "Close the live motor panel and disconnect the motor drivers' power. "
+            "Keep Orin, the ESP32s and CAN transceivers powered.\n\n"
+            "Continue?",
             parent=dialog or gui.window,
         ):
             return False
@@ -907,11 +913,14 @@ class WorkflowTools:
             if key in {"emg_train", "movement_train"}
             else "analysis"
         )
+        alongside_monitor = key in {"robot_can_status", "robot_can_feedback", "motor_test", "robot_demo"} and all(
+            process.key == ROBOT_MONITOR_KEY for process in gui._active_processes()
+        )
         started = gui._start_program(
             tool.title,
             kind,
             command,
-            parallel=not tool.hardware and kind not in {"recording", "simulation"},
+            parallel=alongside_monitor or (not tool.hardware and kind not in {"recording", "simulation"}),
             process_key=f"tool:{key}",
             stop_input=STOP_COMMAND
             if tool.module in COOPERATIVE_MODULES or tool.module == "benchmark_runtime.py"

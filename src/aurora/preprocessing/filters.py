@@ -105,7 +105,10 @@ class EMGProcessor:
         if self.previous_timestamp_ns is not None:
             dt = (timestamp_ns - self.previous_timestamp_ns) * 1e-9
 
-            if dt <= 0 or dt > self.config.max_sample_gap:
+            if dt <= 0:
+                # Reject without rewinding the clock or resetting the envelope.
+                return EMGState(timestamp_ns=timestamp_ns, calibrated=self.baseline is not None)
+            if dt > self.config.max_sample_gap:
                 valid = False
                 self.activity_filter.reset()
 
@@ -351,7 +354,8 @@ class IMUProcessor:
             self.filters[name].update(value)
             for name, value in zip(
                 ("ax", "ay", "az"),
-                accel, strict=False,
+                accel,
+                strict=False,
             )
         )
 
@@ -360,7 +364,8 @@ class IMUProcessor:
             self.filters[name].update(value)
             for name, value in zip(
                 ("gx", "gy", "gz"),
-                corrected_gyro, strict=False,
+                corrected_gyro,
+                strict=False,
             )
         )
 
@@ -414,6 +419,8 @@ class Point3DProcessor:
         point: tuple[float, float, float] | None,
         visibility: float,
         depth_valid: bool,
+        *,
+        check_jump: bool = True,
     ) -> tuple[float, float, float] | None:
         if point is None or not depth_valid:
             return None
@@ -424,7 +431,7 @@ class Point3DProcessor:
         if not all(math.isfinite(v) for v in point):
             return None
 
-        if self.previous is not None:
+        if check_jump and self.previous is not None:
             distance = math.dist(point, self.previous)
 
             if distance > self.config.max_position_jump_m:

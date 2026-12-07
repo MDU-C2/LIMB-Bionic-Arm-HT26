@@ -124,6 +124,8 @@ def main():
     jog_buttons = {}
     remote_ready = False
     remote_version = 0
+    remote_reported_fault = False
+    remote_problem = None
     closing = Event()
     enable_ctrl_break_as_interrupt(stdin_stop=True, on_stop=closing.set)
 
@@ -187,7 +189,7 @@ def main():
         if key not in a.verified:
             raise ValueError(f"{label} is not enabled for this bench session.")
         if remote and not remote_ready:
-            raise ValueError("Orin link unavailable." if remote.closed else "Connecting to Orin.")
+            raise ValueError(remote_problem or "Connecting to Orin.")
         if a.manual_zero and remote and remote_version < BENCH_PROTOCOL_VERSION:
             raise ValueError("Update the offline Orin kit to enable motion.")
         angle = fresh_angle(key)
@@ -357,6 +359,8 @@ def main():
         return key, data
 
     def checked_commands():
+        if remote_problem:
+            raise ValueError(remote_problem)
         selected = [
             key for key, (sel, _, target, _) in fields.items()
             if (target.get().strip() if a.manual_zero else sel.get())
@@ -424,7 +428,7 @@ def main():
             complete(key, value)
 
     def read_remote():
-        nonlocal remote_ready, remote_version
+        nonlocal remote_ready, remote_version, remote_reported_fault
         exited = remote.process.poll() is not None
         for event in remote.drain(child_exited=exited):
             kind = event["event"]
@@ -447,6 +451,7 @@ def main():
                 pending_stops.discard(event["axis"])
                 status.set(f"{event['axis']}: {event['reason']}. Check that the joint stopped.")
             elif kind == "fault":
+                remote_reported_fault = True
                 raise OSError(event["message"])
             elif kind == "error":
                 stop(list(active))
@@ -460,7 +465,7 @@ def main():
             remote.heartbeat()
 
     def poll():
-        nonlocal remote_ready
+        nonlocal remote_ready, remote_problem
         if closing.is_set():
             close()
             return
@@ -500,6 +505,7 @@ def main():
             except Exception as exc:
                 write(f"RX error: {exc}")
                 if remote:
+                    motion_pending = bool(active or pending_stops)
                     remote.shutdown()
                     remote_ready = False
                     zero_offsets.clear()
@@ -507,9 +513,14 @@ def main():
                     active.clear()
                     for _, current, _, _ in fields.values():
                         current.set("--")
-                    status.set(
-                        f"{exc} Check the joint and use the physical cutoff if needed."
-                    )
+                    if remote_reported_fault:
+                        status.set(f"Orin responded: {exc}")
+                        remote_problem = "Close this panel and run Robot → Check CAN feedback."
+                    else:
+                        status.set(str(exc))
+                        remote_problem = "Close this panel and run Robot → Check CAN status."
+                    if motion_pending:
+                        remote_problem = "Verify that the arm stopped. Use the physical cutoff if needed."
                     update_start_button()
                     root.after(100, check_close)
                     return

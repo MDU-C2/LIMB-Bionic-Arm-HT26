@@ -1,7 +1,7 @@
 # AURORA – Preprocessing
 ## Overview
 
-Preprocessing converts recorded **EMG, IMU and camera data** into filtered, structured sensor states for future sensor fusion and Learning from Demonstration (LfD). The current version runs **offline on recorded trials**; real-time execution on the Jetson AGX Orin is planned.
+Preprocessing converts recorded **EMG, IMU and camera data** into filtered sensor states. In Control Center, choose a saved trial in **Review** and click **Preprocess selected trial**. This runs offline on the PC.
 
 ```text
 EMG + 2 IMUs (BLE) ─┐
@@ -17,7 +17,8 @@ Camera (OAK-D Lite) ┘
 | `filters.py`                  | Filters EMG and IMU signals and provides reusable EMA filtering.      |
 | `vision.py`                   | Processes arm positions, joint angles and finger tracking.            |
 | `sensor_state.py`             | Defines the output data structures shared with future sensor fusion.  |
-| `reconstruct_timestamps.py`   | Syncs EMG and IMU data that has drifted from each others timeline     |
+| `reconstruct_timestamps.py`   | Reads the recording clock, measures gaps and defines the trial window. |
+| `load_preprocessed.py`        | Reads the time-ordered export for downstream analysis. |
 
 
 ## Preprocessing
@@ -46,9 +47,10 @@ python -m aurora.preprocessing.main
 |---|---|
 | **1. Preview EMG + IMU**      | Compare raw and filtered EMG, acceleration and gyroscope signals for both IMUs. |
 | **2. Preview camera**         | Compare raw/filtered shoulder, elbow and wrist XYZ, inspect finger curl and tracking validity. |
-| **3. Process one recording**  | Select a subject/trial and save processed data, plots and a summary. |
-| **4. Process all recordings** | Process all discovered trials and save their outputs. |
-| **5. Exit**                   | Close the program. |
+| **3. Preview IMU orientation** | Show roll, pitch and yaw for each IMU. |
+| **4. Process one recording**  | Select a subject/trial and save processed data, plots and a summary. |
+| **5. Process all recordings** | Process all discovered trials and save their outputs. |
+| **6. Exit**                   | Close the program. |
 
 Camera XYZ preview is shown as **displacement from the first valid point (cm)** in the updated local plotting code; saved 3D positions remain in metres.
 
@@ -56,7 +58,7 @@ Camera XYZ preview is shown as **displacement from the first valid point (cm)** 
 ### Folder structure
 ```text
 project/
-├── Preprocessing/
+├── src/aurora/preprocessing/
 │   ├── main.py
 │   ├── filters.py
 │   ├── vision.py
@@ -76,7 +78,11 @@ project/
 | `ble/imu.csv`     | `IMUState` per sensor: filtered acceleration/gyro and validity.   |
 | `camera/pose.json`| `CameraState`: arm positions/angles and finger tracking.          |
 
-The program saves `emg_processed.csv`, `imu_sensor_0_processed.csv`, `imu_sensor_1_processed.csv`, `camera_processed.csv`, `preprocessing_events.jsonl`, `summary.json` and preview PNGs where data is available. **Raw recordings are not overwritten.** Camera data is optional.
+The program saves the processed CSVs, the full `preprocessing_events.jsonl`,
+`fusion_events.jsonl`, `summary.json` and preview PNGs where data is available.
+The fusion export orders events on the recorded trial clock and includes
+validity by source. The summary records timing gaps and window coverage.
+Physical synchronization requires an independent reference. Camera data is optional.
 
 ### Important settings and code changes
 - `main.py`: input/output paths, preview menu and temporary calibration window (`PREVIEW_CALIBRATION_S = 0.5`).

@@ -139,7 +139,7 @@ from zipfile import ZipFile
 bundle = sys.stdin.buffer.read(1000000)
 if hashlib.sha256(bundle).hexdigest() != sys.argv[1]:
     sys.exit("Offline kit checksum mismatch.")
-expected = {"README.txt", "robot_link.py", "can_protocol.py", "test_elbow_can.py", "agx_setup_can.sh"}
+expected = {"README.txt", "robot_link.py", "can_protocol.py", "demo_sequence.py", "test_elbow_can.py", "agx_setup_can.sh"}
 target = Path.home() / "aurora-orin"
 if target.is_symlink() or (target.exists() and not target.is_dir()):
     sys.exit("Unexpected offline kit destination.")
@@ -151,11 +151,65 @@ with ZipFile(io.BytesIO(bundle)) as archive:
         for name in sorted(expected):
             (staging / name).write_bytes(archive.read(name))
         target.mkdir(exist_ok=True)
-        for name in sorted(expected):
+        for name in sorted(expected - {"robot_link.py"}) + ["robot_link.py"]:
             os.replace(str(staging / name), str(target / name))
         if any((target / name).read_bytes() != archive.read(name) for name in expected):
             sys.exit("Offline kit verification failed.")
 print("Installed and verified the offline Orin kit in " + str(target), flush=True)
+"""
+
+
+ORIN_MOTOR_PANEL_SCRIPT = r"""
+import fcntl
+import os
+import runpy
+import sys
+import tkinter as tk
+from pathlib import Path
+
+panel = Path.home() / "aurora-christian-demo" / "motor_control.py"
+if not panel.is_file():
+    sys.exit("Missing Orin panel: " + str(panel))
+os.environ.setdefault("DISPLAY", ":0")
+authority = Path("/run/user") / str(os.getuid()) / "gdm/Xauthority"
+if authority.is_file():
+    os.environ.setdefault("XAUTHORITY", str(authority))
+
+make_root = tk.Tk
+
+def monitored_root(*args, **kwargs):
+    root = make_root(*args, **kwargs)
+
+    def close_on_disconnect(source, _mask):
+        root.deletefilehandler(source)
+        handler = root.protocol("WM_DELETE_WINDOW")
+        if handler:
+            root.tk.call(handler)
+        else:
+            root.destroy()
+
+    root.createfilehandler(sys.stdin, tk.READABLE, close_on_disconnect)
+    return root
+
+with (Path.home() / ".aurora-motor-panel.lock").open("a") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("The Orin motor panel is already open.")
+    for process in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            arguments = process.read_bytes().split(bytes(1))
+        except OSError:
+            continue
+        if b"--live" in arguments and any(
+            item.rsplit(b"/", 1)[-1] == b"motor_control.py" for item in arguments
+        ):
+            sys.exit("Close the existing live motor panel on Orin first.")
+    tk.Tk = monitored_root
+    print("Opening the motor panel on Orin's desktop.", flush=True)
+    sys.argv = [str(panel), "--live", "--channel", sys.argv[1],
+                "--verified", "updown", "upper", "elbow", "wrist", "hand"]
+    runpy.run_path(str(panel), run_name="__main__")
 """
 
 
@@ -172,7 +226,11 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
     validate_orin_host(host, password_auth=password_auth)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}", interface):
         raise ValueError("Enter a valid CAN interface, for example can0.")
-    if action not in {"status", "feedback", "elbow", "bench", "restart", "start", "install"} or not 1 <= count <= 100:
+    if (
+        action
+        not in {"status", "feedback", "elbow", "bench", "demo", "restart", "start", "install", "panel"}
+        or not 1 <= count <= 100
+    ):
         raise ValueError("Invalid Orin action or probe count.")
     if (action == "bench" and not axes) or set(axes) - AXES.keys():
         raise ValueError("Choose verified bench axes.")
@@ -213,15 +271,27 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
         if interface != "can0":
             raise ValueError("Start CAN configures CAN0 on the Jetson AGX Orin Developer Kit.")
         setup = (RESOURCE_DIRECTORY / "scripts/orin/agx_setup_can.sh").read_text(encoding="utf-8")
-        command.extend([
-            host, "python3", "-c", shlex.quote(CAN_START_SCRIPT),
-            "password" if password_auth else "key", shlex.quote(setup),
-        ])
+        command.extend(
+            [
+                host,
+                "python3",
+                "-c",
+                shlex.quote(CAN_START_SCRIPT),
+                "password" if password_auth else "key",
+                shlex.quote(setup),
+            ]
+        )
         return command
     if action == "install":
         if not re.fullmatch(r"[a-f0-9]{64}", digest):
             raise ValueError("Invalid offline kit checksum.")
         command.extend([host, "python3", "-c", shlex.quote(ORIN_INSTALL_SCRIPT), digest])
+        return command
+    if action == "panel":
+        command.extend([
+            host, '"$HOME/LIMB-HT25/src/.venv/bin/python"', "-u", "-c",
+            shlex.quote(ORIN_MOTOR_PANEL_SCRIPT), interface,
+        ])
         return command
     command.extend(
         [
@@ -241,11 +311,9 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
 
 
 class RemoteBench:
-    def __init__(self, host, channel, axes, *, password=None):
+    def __init__(self, host, channel, axes, *, password=None, action="bench"):
         self.events = SimpleQueue()
-        command = orin_command(
-            host, "bench", channel, axes=axes, password_auth=password is not None
-        )
+        command = orin_command(host, action, channel, axes=axes, password_auth=password is not None)
         self.prompt = PasswordPrompt(password) if password is not None else None
         try:
             self.process = subprocess.Popen(
@@ -329,14 +397,18 @@ class RemoteBench:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "feedback", "elbow", "restart", "start", "install"))
+    parser.add_argument(
+        "action", choices=("status", "feedback", "elbow", "restart", "start", "install", "panel")
+    )
     parser.add_argument("--host", default="")
     parser.add_argument("--interface", default="can0")
     parser.add_argument("--count", type=int, default=10)
     parser.add_argument("--axes", nargs="+", choices=tuple(AXES), default=[])
     parser.add_argument("--password-stdin", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if (args.password_stdin or args.action in {"feedback", "restart", "start", "install"}) and not args.host:
+    if (
+        args.password_stdin or args.action in {"feedback", "restart", "start", "install", "panel"}
+    ) and not args.host:
         parser.error("Choose an Orin SSH host.")
     process = None
     prompt = None
@@ -373,19 +445,57 @@ def main(argv=None):
         remote_input = bundle
         if password and args.action in {"restart", "start"}:
             remote_input = password.encode("utf-8") + b"\n"
+        capture_status = args.action in {"status", "feedback"}
         process = subprocess.Popen(
             command,
-            stdin=subprocess.PIPE if remote_input is not None else subprocess.DEVNULL,
+            stdin=subprocess.PIPE
+            if remote_input is not None or args.action == "panel"
+            else subprocess.DEVNULL,
             env=prompt.open() if prompt else None,
+            **(
+                {
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.STDOUT,
+                    "encoding": "utf-8",
+                    "errors": "replace",
+                }
+                if capture_status
+                else {}
+            ),
         )
+        if capture_status:
+            missing = False
+            with process.stdout:
+                for line in process.stdout:
+                    print(line.rstrip(), flush=True)
+                    missing |= f"Cannot read {args.interface}:" in line and "does not exist" in line
+            if missing:
+                print(
+                    "In Robot, use Start CAN to load and configure CAN0, then check feedback.",
+                    flush=True,
+                )
+            return process.wait()
         if remote_input is not None:
             process.communicate(remote_input)
+            return process.returncode
+        if args.action == "panel":
+            while process.poll() is None:
+                time.sleep(0.1)
             return process.returncode
         return process.wait()
     except KeyboardInterrupt:
         if process is not None:
-            process.terminate()
-            process.wait()
+            if args.action == "panel":
+                process.stdin.close()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    print("Close the motor panel on Orin and verify STOP at the arm.", flush=True)
+                    process.terminate()
+                    process.wait()
+            else:
+                process.terminate()
+                process.wait()
         return 130
     except (OSError, ValueError) as error:
         print(f"Orin connection: {error}", file=sys.stderr, flush=True)

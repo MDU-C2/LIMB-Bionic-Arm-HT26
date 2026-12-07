@@ -1,4 +1,7 @@
-/* Jonas Gerne */
+/* Jonas Gerne, Christian Mokhtar, Majd */
+#include <inttypes.h>
+#include <math.h>
+
 #include "can_driver.h"
 #include "esp_err.h"
 #include "esp_log.h"
@@ -190,9 +193,53 @@ static void imu_task([[maybe_unused]] void* pvParameter) {
     if (can_error_count_since_last_log > kMinCanErrorCountPerLogging) {
       can_error_count += can_error_count_since_last_log;
       can_error_count_since_last_log = 0;
-      ESP_LOGW(TAG, "CAN errors: %d, last_error: %s", can_error_count,
+      ESP_LOGW(TAG, "CAN errors: %" PRIu32 ", last_error: %s", can_error_count,
                esp_err_to_name(err));
     }
+  }
+}
+
+static const struct {
+  uint32_t move_id;
+  uint32_t stop_id;
+} s_hand_commands[] = {
+    [THUMB_CONFIG_INDEX] = {CAN_ID_ROBOT_THUMB_ACTUATION, CAN_ID_ROBOT_THUMB_STOP},
+    [INDEX_CONFIG_INDEX] = {CAN_ID_ROBOT_INDEX_ACTUATION, CAN_ID_ROBOT_INDEX_STOP},
+    [MIDDLE_CONFIG_INDEX] = {CAN_ID_ROBOT_MIDDLE_ACTUATION, CAN_ID_ROBOT_MIDDLE_STOP},
+    [RING_CONFIG_INDEX] = {CAN_ID_ROBOT_RING_ACTUATION, CAN_ID_ROBOT_RING_STOP},
+    [PINKY_CONFIG_INDEX] = {CAN_ID_ROBOT_PINKY_ACTUATION, CAN_ID_ROBOT_PINKY_STOP},
+    [WRIST_CONFIG_INDEX] = {CAN_ID_ROBOT_LOWER_ARM_ROTATION_ACTUATION,
+                            CAN_ID_ROBOT_LOWER_ARM_ROTATION_STOP},
+};
+
+static void handle_servo_command(uint32_t id, const uint8_t* data, uint8_t size) {
+  if (id == CAN_ID_ROBOT_FINGERS_STOP) {
+    for (size_t index = THUMB_CONFIG_INDEX; index <= PINKY_CONFIG_INDEX; ++index) {
+      ESP_ERROR_CHECK_WITHOUT_ABORT(servo_stop_motion(&s_servo_configs[index]));
+    }
+    return;
+  }
+  for (size_t index = 0; index < LIMB_ARR_LEN(s_hand_commands); ++index) {
+    const servo_config_t* servo = &s_servo_configs[index];
+    if (id == s_hand_commands[index].stop_id) {
+      ESP_ERROR_CHECK_WITHOUT_ABORT(servo_stop_motion(servo));
+      return;
+    }
+    if (id != s_hand_commands[index].move_id) {
+      continue;
+    }
+    if (size != 2 * sizeof(float)) {
+      ESP_LOGW(TAG, "Invalid %s actuation payload length: %u", servo->name, size);
+      return;
+    }
+    const float angle = deserialize_float(data, kFromLittleEndian);
+    const AngularVelocity velocity = {deserialize_float(data + sizeof(float), kFromLittleEndian)};
+    if (!isfinite(angle) || !isfinite(velocity.dps) || velocity.dps <= 0.F) {
+      ESP_LOGW(TAG, "Invalid %s angle or speed", servo->name);
+      return;
+    }
+    servo_move_to_angle_with_speed(servo, angle, velocity);
+    return;
   }
 }
 
@@ -210,83 +257,7 @@ static void can_rx_task([[maybe_unused]] void* pvParameter) {
       ESP_LOGW(TAG, "Error receiving CAN message: %s", esp_err_to_name(err));
       continue;
     }
-    // Diagnostic logging for all received CAN messages
-    ESP_LOGI(TAG, "CAN RX | ID=0x%03lX | DLC=%u", (unsigned long)rx_id, (unsigned int)rx_len);
-
-    if (rx_id == CAN_ID_ROBOT_THUMB_ACTUATION) {
-      if (rx_len != 2 * sizeof(float)) {
-        ESP_LOGW(TAG, "Received thumb activation with invalid len: %u", rx_len);
-        continue;
-      }
-
-      float angle = deserialize_float(rx_data, kFromLittleEndian);
-      AngularVelocity velocity = {
-          deserialize_float(rx_data + sizeof(float), kFromLittleEndian)};
-      servo_move_to_angle_with_speed(&s_servo_configs[THUMB_CONFIG_INDEX],
-                                     angle, velocity);
-      ESP_LOGI(TAG, "Actuation thumb to %.2f degrees at %.2f dps", angle,
-               velocity.dps);
-    } else if (rx_id == CAN_ID_ROBOT_INDEX_ACTUATION) {
-      if (rx_len != 2 * sizeof(float)) {
-        ESP_LOGW(TAG, "Received index activation with invalid len: %u", rx_len);
-        continue;
-      }
-
-      float angle = deserialize_float(rx_data, kFromLittleEndian);
-      AngularVelocity velocity = {deserialize_float(rx_data + sizeof(float), kFromLittleEndian)};
-      servo_move_to_angle_with_speed(&s_servo_configs[INDEX_CONFIG_INDEX], angle, velocity);
-      ESP_LOGI(TAG, "Actuation index to %.2f degrees at %.2f dps", angle, velocity.dps);
-    } else if (rx_id == CAN_ID_ROBOT_MIDDLE_ACTUATION) {
-      if (rx_len != 2 * sizeof(float)) {
-        ESP_LOGW(TAG, "Received middle activation with invalid len: %u", rx_len);
-        continue;
-      }
-
-      float angle = deserialize_float(rx_data, kFromLittleEndian);
-      AngularVelocity velocity = {deserialize_float(rx_data + sizeof(float), kFromLittleEndian)};
-      servo_move_to_angle_with_speed(&s_servo_configs[MIDDLE_CONFIG_INDEX], angle, velocity);
-      ESP_LOGI(TAG, "Actuation middle to %.2f degrees at %.2f dps", angle, velocity.dps);
-    } else if (rx_id == CAN_ID_ROBOT_RING_ACTUATION) {
-      if (rx_len != 2 * sizeof(float)) {
-        ESP_LOGW(TAG, "Received ring activation with invalid len: %u", rx_len);
-        continue;
-      }
-
-      float angle = deserialize_float(rx_data, kFromLittleEndian);
-      AngularVelocity velocity = {
-          deserialize_float(rx_data + sizeof(float), kFromLittleEndian)};
-      servo_move_to_angle_with_speed(&s_servo_configs[RING_CONFIG_INDEX], angle,
-                                     velocity);
-      ESP_LOGI(TAG, "Actuation ring to %.2f degrees at %.2f dps", angle,
-               velocity.dps);
-    } else if (rx_id == CAN_ID_ROBOT_PINKY_ACTUATION) {
-      if (rx_len != 2 * sizeof(float)) {
-        ESP_LOGW(TAG, "Received pinky activation with invalid len: %u", rx_len);
-        continue;
-      }
-
-      float angle = deserialize_float(rx_data, kFromLittleEndian);
-      AngularVelocity velocity = {
-          deserialize_float(rx_data + sizeof(float), kFromLittleEndian)};
-      servo_move_to_angle_with_speed(&s_servo_configs[PINKY_CONFIG_INDEX],
-                                     angle, velocity);
-      ESP_LOGI(TAG, "Actuation pinky to %.2f degrees at %.2f dps", angle,
-               velocity.dps);
-    } else if (rx_id == CAN_ID_ROBOT_LOWER_ARM_ROTATION_ACTUATION) {
-      if (rx_len != 2 * sizeof(float)) {
-        ESP_LOGW(TAG, "Received rotation activation with invalid len: %u",
-                 rx_len);
-        continue;
-      }
-
-      float angle = deserialize_float(rx_data, kFromLittleEndian);
-      AngularVelocity velocity = {
-          deserialize_float(rx_data + sizeof(float), kFromLittleEndian)};
-      servo_move_to_angle_with_speed(&s_servo_configs[WRIST_CONFIG_INDEX],
-                                     angle, velocity);
-      ESP_LOGI(TAG, "Actuation wrist to %.2f degrees at %.2f dps", angle,
-               velocity.dps);
-    }
+    handle_servo_command(rx_id, rx_data, rx_len);
   }
 }
 
@@ -296,7 +267,11 @@ void app_main() {
 
   // Initialize all servos
   ESP_LOGI(TAG, "Initializing servos...");
-  servo_led_init(s_servo_configs, LIMB_ARR_LEN(s_servo_configs));
+#if CONFIG_AURORA_HAND_DEMO_HOME
+  ESP_ERROR_CHECK(servo_led_init_at_minimum(s_servo_configs, LIMB_ARR_LEN(s_servo_configs)));
+#else
+  ESP_ERROR_CHECK(servo_led_init(s_servo_configs, LIMB_ARR_LEN(s_servo_configs)));
+#endif
   // vTaskDelay(pdMS_TO_TICKS(1000));
 
 #if CONFIG_IMU_ENABLED
@@ -350,7 +325,7 @@ void app_main() {
     BaseType_t err =
         xTaskCreate(imu_task, "imu_task", 1024 * 2 * 2, NULL, 5, NULL);
     if (err != pdPASS) {
-      ESP_LOGE(TAG, "Failed to create imu task, err code: %d", err);
+      ESP_LOGE(TAG, "Failed to create imu task, err code: %ld", (long)err);
       can_deinit();
       imu_deinit();
       abort();
@@ -363,7 +338,7 @@ void app_main() {
     BaseType_t err = xTaskCreate(reenable_can_task, "reenable_can_task",
                                  1024 * 2 * 2, NULL, 6, NULL);
     if (err != pdPASS) {
-      ESP_LOGE(TAG, "Failed to create reenable_can_task, err code: %d", err);
+      ESP_LOGE(TAG, "Failed to create reenable_can_task, err code: %ld", (long)err);
       abort();
     }
   }
@@ -373,7 +348,7 @@ void app_main() {
     BaseType_t err =
         xTaskCreate(can_rx_task, "can_rx_task", 1024 * 2 * 2, NULL, 6, NULL);
     if (err != pdPASS) {
-      ESP_LOGE(TAG, "Failed to create can_rx_task, err code: %d", err);
+      ESP_LOGE(TAG, "Failed to create can_rx_task, err code: %ld", (long)err);
       abort();
     }
   }

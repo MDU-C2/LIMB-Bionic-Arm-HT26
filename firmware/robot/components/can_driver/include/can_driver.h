@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "esp_err.h"
@@ -101,6 +102,10 @@ typedef enum {
   CAN_ID_ROBOT_MIDDLE_PRESSURE = 0x7A2,  // 0b111'1010'0010
   CAN_ID_ROBOT_RING_PRESSURE = 0x7A3,    // 0b111'1010'0011
   CAN_ID_ROBOT_PINKY_PRESSURE = 0x7A4,   // 0b111'1010'0100
+  CAN_ID_ROBOT_SHOULDER_UP_DOWN_STOP_ACK = 0x3A0,
+  CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_STOP_ACK = 0x3A1,
+  CAN_ID_ROBOT_UPPER_ARM_ROTATION_STOP_ACK = 0x3A2,
+  CAN_ID_ROBOT_ELBOW_UP_DOWN_STOP_ACK = 0x3A3,
 } CanMessageId;
 
 enum {
@@ -129,6 +134,8 @@ uint16_t create_filter_mask(
     CanGenericFilterMask generic_filter_mask);
 
 esp_err_t can_automatically_reenable_on_bus_off(void);
+void can_log_twai_status(void);
+esp_err_t can_monitor_transmission(bool recover_bus_off);
 
 // Initialize the CAN bus
 esp_err_t can_init(int tx_pin, int rx_pin, int baudrate,

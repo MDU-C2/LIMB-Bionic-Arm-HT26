@@ -271,6 +271,7 @@ static void imu_task([[maybe_unused]] void* pvParameter) {
       kMinCanErrorCountPerLogging = 100,
     };
     if (can_error_count_since_last_log > kMinCanErrorCountPerLogging) {
+      can_log_twai_status();
       can_error_count += can_error_count_since_last_log;
       can_error_count_since_last_log = 0;
       ESP_LOGW(TAG, "CAN errors: %" PRIu32 ", last_error: %s", can_error_count,
@@ -279,12 +280,13 @@ static void imu_task([[maybe_unused]] void* pvParameter) {
   }
 }
 
-[[maybe_unused]]
-static void reenable_can_task([[maybe_unused]] void* pvParameter) {
-  while (true) {
-    can_automatically_reenable_on_bus_off();
-    vTaskDelay(pdMS_TO_TICKS(10));
-  }
+static void can_alert_task([[maybe_unused]] void* arg) {
+#if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
+  ESP_ERROR_CHECK_WITHOUT_ABORT(can_monitor_transmission(true));
+#else
+  ESP_ERROR_CHECK_WITHOUT_ABORT(can_monitor_transmission(false));
+#endif
+  vTaskDelete(NULL);
 }
 
 typedef struct {
@@ -426,6 +428,7 @@ static void stepper_task([[maybe_unused]] void* pvParameter) {
     static unsigned int can_errors_count = 0;
     if (err != ESP_OK) {
       if (can_errors_count++ % 100 == 0) {
+        can_log_twai_status();
         ESP_LOGW(
             TAG,
             "Error sending elbow status over CAN: %s, total error count: %u",
@@ -594,17 +597,14 @@ void app_main(void) {
     }
   }
 
-#if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
   {
-    BaseType_t err =
-        xTaskCreate(reenable_can_task, "reenable_can_task", TASK_STACK_DEPTH,
-                    NULL, TASK_CAN_RX_PRIORITY + 1, NULL);
+    BaseType_t err = xTaskCreate(can_alert_task, "can_alerts", TASK_STACK_DEPTH,
+                                 NULL, TASK_CAN_RX_PRIORITY - 1, NULL);
     if (err != pdPASS) {
-      ESP_LOGE(TAG, "Failed to create reenable_can_task, err code: %ld", (long)err);
+      ESP_LOGE(TAG, "Failed to create CAN alert task, err code: %ld", (long)err);
       abort();
     }
   }
-#endif
 
 #if CONFIG_IMU_ENABLED
   if (imu_pins_assigned) {

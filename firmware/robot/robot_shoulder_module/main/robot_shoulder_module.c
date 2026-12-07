@@ -1,6 +1,8 @@
 /* Oskar Lind, Jonas Gerne, Majd */
+#include <inttypes.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "can_driver.h"
 #include "driver/gpio.h"
@@ -177,6 +179,7 @@ typedef struct {
   const stepper_control_config_t* config;
   const stepper_control_handle_t* closed_loop_handle;
   CanMessageId stop_id;
+  CanMessageId stop_ack_id;
   CanMessageId actuation_id;
   CanMessageId status_id;
   const char* name;
@@ -189,6 +192,7 @@ static const ShoulderAxisConfig kShoulderAxes[kShoulderAxisCount] = {
         .config = &kUpDownRotationStepperConfig,
         .closed_loop_handle = &s_up_down_stepper_handle,
         .stop_id = CAN_ID_ROBOT_SHOULDER_UP_DOWN_STOP,
+        .stop_ack_id = CAN_ID_ROBOT_SHOULDER_UP_DOWN_STOP_ACK,
         .actuation_id = CAN_ID_ROBOT_SHOULDER_UP_DOWN_ACTUATION,
         .status_id = CAN_ID_ROBOT_SHOULDER_UP_DOWN_POTENTIOMETER,
         .name = "up/down",
@@ -198,6 +202,7 @@ static const ShoulderAxisConfig kShoulderAxes[kShoulderAxisCount] = {
         .config = &kLeftRightRotationStepperConfig,
         .closed_loop_handle = &s_left_right_stepper_handle,
         .stop_id = CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_STOP,
+        .stop_ack_id = CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_STOP_ACK,
         .actuation_id = CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_ACTUATION,
         .status_id = CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_POTENTIOMETER,
         .name = "left/right",
@@ -207,6 +212,7 @@ static const ShoulderAxisConfig kShoulderAxes[kShoulderAxisCount] = {
         .config = &kUpperArmRotationStepperConfig,
         .closed_loop_handle = &s_upper_arm_rotation_stepper_handle,
         .stop_id = CAN_ID_ROBOT_UPPER_ARM_ROTATION_STOP,
+        .stop_ack_id = CAN_ID_ROBOT_UPPER_ARM_ROTATION_STOP_ACK,
         .actuation_id = CAN_ID_ROBOT_UPPER_ARM_ROTATION_ACTUATION,
         .status_id = CAN_ID_ROBOT_UPPER_ARM_ROTATION_POTENTIOMETER,
         .name = "upper-arm rotation",
@@ -375,14 +381,18 @@ static void can_rx_task([[maybe_unused]] void* arg) {
       ++index;
     }
     if (index == kShoulderAxisCount) {
-      ESP_LOGW(TAG, "Unknown CAN Message received: 0x%x", can_id);
+      ESP_LOGW(TAG, "Unknown CAN message received: 0x%" PRIx32, can_id);
       continue;
     }
 
     const ShoulderAxisConfig* axis = &kShoulderAxes[index];
     if (can_id == axis->stop_id) {
       if (kEnableOpenLoopControl) {
-        open_loop_stepper_request_stop(index);
+        uint32_t token = 0;
+        if (can_buf_len == sizeof(token)) {
+          memcpy(&token, can_buf, sizeof(token));
+        }
+        open_loop_stepper_request_stop(index, token);
       } else {
         stepper_set_estop(*axis->closed_loop_handle, true);
       }
@@ -423,7 +433,8 @@ static void send_can_joint_angle(JointAngle angle, uint32_t can_id,
   const esp_err_t err = can_send(can_id, (const uint8_t*)&payload,
                                  sizeof(payload), 0);
   if (err != ESP_OK && (*can_errors_count)++ % 100 == 0) {
-    ESP_LOGW(TAG, "Error sending %s angle over CAN: %s, total error count: %u",
+    can_log_twai_status();
+    ESP_LOGW(TAG, "Error sending %s angle over CAN: %s, total error count: %" PRIu32,
              axis, esp_err_to_name(err), *can_errors_count);
   }
 }
@@ -493,12 +504,13 @@ static void motors_update_task([[maybe_unused]] void* args) {
   }
 }
 
-[[maybe_unused]]
-static void reenable_can_task([[maybe_unused]] void* pvParameter) {
-  while (true) {
-    can_automatically_reenable_on_bus_off();
-    vTaskDelay(pdMS_TO_TICKS(10));
-  }
+static void can_alert_task([[maybe_unused]] void* arg) {
+#if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
+  ESP_ERROR_CHECK_WITHOUT_ABORT(can_monitor_transmission(true));
+#else
+  ESP_ERROR_CHECK_WITHOUT_ABORT(can_monitor_transmission(false));
+#endif
+  vTaskDelete(NULL);
 }
 
 // Initialize the same CAN filter and receiver for both control modes.
@@ -514,13 +526,10 @@ static void init_shoulder_can(void) {
 
 // Start receiving commands after all motors in the selected mode are ready.
 static void start_shoulder_can_tasks(void) {
-#if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
-  if (xTaskCreate(reenable_can_task, "reenable_can_task", 4096, NULL, 6, NULL) !=
-      pdPASS) {
-    ESP_LOGE(TAG, "Failed to create reenable_can_task");
+  if (xTaskCreate(can_alert_task, "can_alerts", 4096, NULL, 4, NULL) != pdPASS) {
+    ESP_LOGE(TAG, "Failed to create CAN alert task");
     abort();
   }
-#endif
 
   if (xTaskCreate(can_rx_task, "CAN rx task", 4096, NULL, 5, NULL) != pdPASS) {
     ESP_LOGE(TAG, "Failed to create CAN rx task");
@@ -541,7 +550,12 @@ static void open_loop_motors_task([[maybe_unused]] void* arg) {
   for (;;) {
     xTaskDelayUntil(&current_tick, pdMS_TO_TICKS(OPEN_LOOP_UPDATE_PERIOD_MS));
     for (ShoulderAxis index = kShoulderUpDown; index < kShoulderAxisCount; ++index) {
-      open_loop_stepper_update(index);
+      const uint32_t token = open_loop_stepper_update(index);
+      if (token) {
+        const esp_err_t err = can_send(kShoulderAxes[index].stop_ack_id,
+                                       (const uint8_t*)&token, sizeof(token), 0);
+        ESP_ERROR_CHECK_WITHOUT_ABORT(err);
+      }
     }
     for (ShoulderAxis index = kShoulderUpDown; index < kShoulderAxisCount; ++index) {
       const ShoulderAxisConfig* axis = &kShoulderAxes[index];
@@ -623,7 +637,7 @@ void app_main(void) {
     BaseType_t err = xTaskCreate(motors_update_task, "Motors update task",
                                  1024 * 2 * 2, NULL, 6, NULL);
     if (err != pdPASS) {
-      ESP_LOGE(TAG, "Failed to create reenable_can_task, err code: %d");
+      ESP_LOGE(TAG, "Failed to create motor update task, err code: %ld", (long)err);
       abort();
     }
   }

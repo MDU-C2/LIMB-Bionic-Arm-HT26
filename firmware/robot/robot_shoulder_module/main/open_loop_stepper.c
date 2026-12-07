@@ -1,4 +1,4 @@
-/* Oskar Lind, Majd */
+/* Oskar Lind, Majd, Christian Mokhtar */
 #include "open_loop_stepper.h"
 
 #include <math.h>
@@ -28,6 +28,7 @@ enum {
 typedef struct {
   JointAngle target_angle;
   AngularVelocity speed;
+  uint32_t stop_token;
   bool stop_requested;
   bool rearm_requested;
 } OpenLoopCommand;
@@ -138,9 +139,10 @@ void open_loop_stepper_set_target(ShoulderAxis index, JointAngle angle,
 }
 
 // Ask the motor task to stop this axis and cancel any earlier target.
-void open_loop_stepper_request_stop(ShoulderAxis index) {
+void open_loop_stepper_request_stop(ShoulderAxis index, uint32_t token) {
   portENTER_CRITICAL(&s_command_lock);
   s_commands[index].stop_requested = true;
+  s_commands[index].stop_token = token;
   s_commands[index].rearm_requested = false;
   portEXIT_CRITICAL(&s_command_lock);
 }
@@ -271,7 +273,7 @@ static esp_err_t start_burst(OpenLoopAxis* axis, int steps) {
 }
 
 // Poll completion without blocking the other axes and apply the latest command.
-void open_loop_stepper_update(ShoulderAxis index) {
+uint32_t open_loop_stepper_update(ShoulderAxis index) {
   OpenLoopAxis* axis = &s_axes[index];
   portENTER_CRITICAL(&s_command_lock);
   const OpenLoopCommand command = s_commands[index];
@@ -284,18 +286,18 @@ void open_loop_stepper_update(ShoulderAxis index) {
     if (!axis->disabled) {
       disable_axis(axis, ESP_OK);
     }
-    return;
+    return axis->restartable ? command.stop_token : 0U;
   }
   if (axis->disabled) {
     if (!axis->restartable || !command.rearm_requested) {
-      return;
+      return 0U;
     }
     const esp_err_t err = rmt_enable(axis->tx);
     axis->restartable = false;
     if (err != ESP_OK) {
       ESP_LOGE(TAG, "Could not rearm STEP GPIO %d: %s",
                axis->config->step_gpio, esp_err_to_name(err));
-      return;
+      return 0U;
     }
     axis->disabled = false;
     axis->encoder_velocity = (AngularVelocity){0.0f};
@@ -306,14 +308,14 @@ void open_loop_stepper_update(ShoulderAxis index) {
     esp_err_t err = rmt_tx_wait_all_done(axis->tx, 0);
     if (err == ESP_ERR_TIMEOUT && xTaskGetTickCount() - axis->burst_start <
                                      pdMS_TO_TICKS(BURST_TIMEOUT_MS)) {
-      return;
+      return 0U;
     }
     if (err == ESP_OK) {
       err = record_burst(axis, true);
     }
     if (err != ESP_OK) {
       disable_axis(axis, err);
-      return;
+      return 0U;
     }
   }
 
@@ -324,4 +326,5 @@ void open_loop_stepper_update(ShoulderAxis index) {
       disable_axis(axis, err);
     }
   }
+  return 0U;
 }

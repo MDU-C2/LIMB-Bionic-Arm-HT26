@@ -1,5 +1,6 @@
 #include "limb_utils.h"
 
+#include <assert.h>
 #include <endian.h>
 #include <stddef.h>
 #include <stdint.h>

@@ -40,7 +40,7 @@ SOURCE = Setting("source", "Recording or trial", "--file", kind="recording")
 OUTPUT = Setting("output", "New output folder", "--output", kind="new_directory")
 ORIN_HOST_TOOLS = {
     "elbow_can", "robot_can_status", "robot_can_feedback", "robot_can_restart",
-    "robot_can_start", "robot_orin_install",
+    "robot_can_start", "robot_orin_install", "robot_orin_panel",
 }
 SECONDS = Setting("seconds", "Capture time (seconds)", "--seconds", 8, "float", minimum=0.1)
 MODE = Setting(
@@ -466,6 +466,18 @@ TOOLS = {
         ("matplotlib",),
         "Save offline EMG, IMU and camera analysis from the selected trial.",
     ),
+    "robot_demo": Tool(
+        "Thumbs-up demo",
+        "aurora.robot.robot_demo",
+        (
+            Setting("live", "Live CAN on Orin", "--live", False, "bool"),
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--channel", "can0"),
+        ),
+        (),
+        "Preview Christian’s sequence, or use live CAN with compatible firmware.",
+        hardware=True,
+    ),
     "motor_test": Tool(
         "Manual motor test",
         "aurora.robot.motor_test",
@@ -541,6 +553,18 @@ TOOLS = {
         (),
         "Listen for shoulder and elbow angle reports for three seconds. The check sends no commands.",
         prefix=("feedback",),
+    ),
+    "robot_orin_panel": Tool(
+        "Open motor panel on Orin",
+        "aurora.robot.orin_connection",
+        (
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--interface", "can0"),
+        ),
+        (),
+        "Run the installed Christian motor panel on Orin’s desktop.",
+        prefix=("panel",),
+        hardware=True,
     ),
     "robot_can_start": Tool(
         "Start CAN",
@@ -726,7 +750,7 @@ def arguments_for(key: str, values: dict) -> list[str]:
     """Validate a desktop form and build arguments without shell parsing."""
     tool = TOOLS[key]
     physical = key in ORIN_HOST_TOOLS or (
-        key == "motor_test" and values.get("live")
+        key in {"motor_test", "robot_demo"} and values.get("live")
     )
     if physical and not str(values.get("host", "")).strip():
         raise ValueError("Enter the Orin SSH host from Robot before starting a physical CAN check.")

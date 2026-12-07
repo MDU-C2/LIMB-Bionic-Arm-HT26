@@ -9,12 +9,12 @@ and forward elbow feedback in its encoder mode.
 ## Copy the offline kit to Orin
 
 In **Robot**, enter the Orin SSH host and password or use an SSH key. With the
-live panel closed, click **Install offline kit on Orin** to copy and verify
+live panel closed, open **Show setup and diagnostics** and click **Install offline kit on Orin** to copy and verify
 the current kit directly over the local connection.
 
 For manual file transfer:
 
-1. On the PC, open **Robot → Export offline Orin kit**. Copy
+1. On the PC, open **Robot → Show setup and diagnostics → Export offline Orin kit**. Copy
    `AURORA-Orin-Offline.zip` by USB or over the local link.
 2. In an Orin terminal signed in as the account the PC will use, go to the
    folder with the ZIP. Extract it and check the CAN interface.
@@ -61,7 +61,7 @@ For manual file transfer:
    without sending CAN frames.
 
 If the interface needs restarting, close the motor panel, physically disconnect
-motor power, then choose **Robot → Restart CAN**. The account on Orin needs
+motor power, then choose **Robot → Show setup and diagnostics → Restart CAN**. The account on Orin needs
 permission to bring the interface down and back up with `sudo ip`. The app uses
 the current password if you entered one. SSH key login with a blank password
 requires passwordless permission for those commands. Activity shows the DOWN
@@ -74,8 +74,14 @@ ERROR-ACTIVE and that the error counters stay steady before restoring motor powe
 ## Flash the right ESP32 from the PC
 
 Disconnect motor power. Plug in one ESP32 over USB, select its project and serial
-port under **Robot → ESP32 firmware**, then choose **Build**, **Flash**, and
+port under **Robot → Show setup and diagnostics → ESP32 firmware**, then choose **Build**, **Flash**, and
 **Serial monitor** as needed. Prepare ESP-IDF on the PC before going offline.
+
+**Serial monitor** streams the ESP32's USB output to Activity at 115200 baud.
+It can run alongside CAN feedback and motor panels. The elbow firmware logs
+an acknowledged CAN transmission at most once per second, plus TWAI error
+counters when sending fails. A bus acknowledgment means another CAN node
+received the frame. Check feedback separately to see what Orin received.
 
 | What you are doing | Project |
 | --- | --- |
@@ -93,15 +99,28 @@ the installed assembly.
 
 ## Check one controller at a time
 
-Use **Check CAN feedback** to listen for three seconds. Activity shows the CAN
-ID and frame count for each enabled shoulder and elbow axis, plus the change in
-bus error counters. The current bench setup leaves shoulder left/right disabled.
+Use **Robot → Open motor panel on Orin** to launch the existing Christian
+motor panel on Orin’s desktop over SSH. It uses
+`~/LIMB-HT25/src/.venv/bin/python` and
+`~/aurora-christian-demo/motor_control.py` with the tested up/down, upper,
+elbow, wrist and hand selection. Close the panel on Orin when finished.
+The launch uses the existing CAN configuration.
+
+Use **Check CAN feedback** to listen for three seconds. With the current offline
+kit installed, Activity shows all four angle IDs, other observed IDs, error
+frames and the change in bus counters. This check and **Check CAN status** can
+run with motor power on or off. Keep the ESP32s and both CAN transceivers powered.
+The live panel includes all four axes. Jogging an axis requires fresh angle feedback and a zero reference for that axis.
 
 1. With `elbow_can_test` flashed and the joint disconnected from motor power,
-   run **Check elbow CAN**. Look for matching replies and unchanged error
+   open **Show setup and diagnostics** and run **Elbow echo test (test firmware)**. Look for matching replies and unchanged error
    counters in Activity. If no reply appears, check the firmware, both
    transceivers, common ground, CANH/CANL and termination with power off.
-2. Use **Practise bench controls** on the PC or open **Open live CAN panel**
+  For the two-node test, use a powered CAN transceiver at each end. The
+  AGX Orin CAN0 header uses J30 pin 31 for CAN0_DOUT and pin 29 for
+  CAN0_DIN. With both ends powered off, expect about 60 Ω across CANH
+  and CANL on a bus with two 120 Ω terminations.
+2. Use **Practise bench controls** on the PC or open **Open Windows live panel**
    to connect to Orin and listen for shoulder and elbow angles. Use the
    encoder-free shoulder and elbow bench firmware, an unloaded and supported
    arm, and a physical power cutoff.
@@ -120,6 +139,25 @@ bus error counters. The current bench setup leaves shoulder left/right disabled.
    when the desktop goes away or feedback becomes stale. Confirmation is
    at the joint. A working CAN path is required for STOP to reach the ESP32.
 
-The desktop bench panel covers shoulder and elbow. The hand/wrist firmware is
-available to build, flash and monitor. Live sensors, recording replay and DMP
-playback drive the desktop simulation.
+## Run the thumbs-up demo
+
+1. In **Robot**, open **Show demos → Preview thumbs-up** to see the sequence and check its targets.
+2. For the physical arm, install the current offline kit with **Install offline kit on Orin**.
+   The sequence needs encoder-free shoulder and elbow firmware that echoes
+   STOP tokens, and hand firmware that implements wrist and finger STOP.
+   The matching projects in this branch are `robot_shoulder_module`,
+   `elbow_open_loop_test` and `robot_hand_motor_module`.
+3. Use **Check CAN feedback** and the manual bench to verify the configured
+   directions and clearance. Support the unloaded arm and put lift, upper
+   rotation and elbow at the ESP32s' boot reference. Verify the wrist is at
+   its logical 0° and that the fingers can open and close freely.
+4. Open **Open live thumbs-up** and then **Start live demo**. The app opens
+   the fingers, moves one arm axis at a time, rotates the wrist out and
+   back, then makes the gesture. Upper rotation returns to 0°. Shoulder
+   left/right stays out of the sequence. Use **Stop demo** or **Esc** to
+   abort. Confirm at the arm and use the physical cutoff if needed.
+
+The Orin checks fresh angle estimates and matching STOP tokens before
+advancing between arm axes. Wrist and finger moves are timed. Restore the
+start pose before another run. Live sensors, recordings and DMP playback
+drive the PC simulation.

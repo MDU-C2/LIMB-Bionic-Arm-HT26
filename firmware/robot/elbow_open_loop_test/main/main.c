@@ -1,7 +1,8 @@
-/* Majd */
+/* Oskar Lind, Majd, Christian Mokhtar */
 #include <inttypes.h>
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "can_driver.h"
 #include "esp_err.h"
@@ -9,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "limb_utils.h"
+#include "open_loop_stepper.h"
 #include "stepper.h"
 
 static const char* const TAG = "Elbow motor test";
@@ -27,10 +29,6 @@ enum {
   STEPPER_ELBOW_ENABLE_PIN = GPIO_NUM_NC,
   STEPPER_ELBOW_DIR_PIN = GPIO_NUM_6,
   STEPPER_ELBOW_STEP_PIN = GPIO_NUM_7,
-
-  // PWM timers and channels
-  PWM_ELBOW_CHANNEL = LEDC_CHANNEL_0,
-  PWM_ELBOW_TIMER = LEDC_TIMER_0,
 
   TASK_STACK_DEPTH = 4096,
   TASK_STEPPER_UPDATE_PRIORITY = 6,
@@ -57,21 +55,7 @@ static const stepper_control_config_t s_elbow_stepper_cfg = {
     .max_speed_decreasing_angle = {40.0F},
     .max_speed_increasing_angle = {40.0F},
     .max_accel = {20.0F},
-    .pwm_channel = PWM_ELBOW_CHANNEL,
-    .pwm_timer = PWM_ELBOW_TIMER,
-    // Synthetic encoder frame used only by the encoder-free manual test.
-    // Encoder 110 degrees is joint zero; the allowed test range is +/-10 degrees.
-    .encoder = {
-        .range_of_motion = {285.0F},
-        .min_encoder_angle_as_joint_angle = {-10.0F},
-        .min_encoder_angle = {100.0F},
-        .max_encoder_angle = {120.0F},
-        .joint_angle_to_encoder_angle_ratio = 1.0F,
-    },
 };
-
-static stepper_control_handle_t s_elbow_stepper_handle;
-static EncoderAngle s_open_loop_estimated_encoder_angle = {110.0F};
 
 static void can_rx_task([[maybe_unused]] void* pvParameter) {
   uint8_t msg_rx[CAN_MAX_MESSAGE_SIZE];
@@ -109,16 +93,18 @@ static void can_rx_task([[maybe_unused]] void* pvParameter) {
           ESP_LOGW(TAG, "Rejected unsafe elbow manual-test command");
           break;
         }
-        stepper_set_target_angle(s_elbow_stepper_handle, target_angle);
-        stepper_set_target_velocity(s_elbow_stepper_handle, target_velocity);
-        stepper_set_estop(s_elbow_stepper_handle, false);
+        elbow_open_loop_set_target(target_angle, target_velocity);
         ESP_LOGI(TAG,
                  "Received elbow actuation: angle=%f degrees, velocity=%f dps",
                  target_angle.degree, target_velocity.dps);
         break;
       }
       case CAN_ID_ROBOT_ELBOW_UP_DOWN_STOP: {
-        stepper_set_estop(s_elbow_stepper_handle, true);
+        uint32_t token = 0U;
+        if (rx_len == sizeof(token)) {
+          memcpy(&token, msg_rx, sizeof(token));
+        }
+        elbow_open_loop_request_stop(token);
         ESP_LOGI(TAG, "Received stop command: 0x%" PRIx32, rx_id);
         break;
       }
@@ -144,51 +130,51 @@ static void init_elbow_can(void) {
   }
 }
 
-// Encoder-free test loop. The estimate starts at joint zero on every boot and
-// follows the velocity sent to the existing STEP/DIR generator.
+static void can_alert_task([[maybe_unused]] void* arg) {
+  ESP_ERROR_CHECK_WITHOUT_ABORT(can_monitor_transmission(false));
+  vTaskDelete(NULL);
+}
+
+// The boot pose is zero. Only completed RMT bursts contribute to the estimate.
 static void open_loop_stepper_task([[maybe_unused]] void* pvParameter) {
-  const uint16_t dt_ms = 10;
+  const uint16_t dt_ms = ELBOW_OPEN_LOOP_UPDATE_MS;
   TickType_t last_wake_time = xTaskGetTickCount();
   uint32_t can_errors_count = 0;
   uint32_t status_counter = 0;
 
   for (;;) {
     xTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(dt_ms));
-    stepper_update(s_elbow_stepper_handle, dt_ms,
-                   s_open_loop_estimated_encoder_angle);
-
-    const AngularVelocity velocity =
-        stepper_get_current_velocity(s_elbow_stepper_handle);
-    s_open_loop_estimated_encoder_angle.degree +=
-        velocity.dps * ((float)dt_ms / 1000.0F);
-    s_open_loop_estimated_encoder_angle = clamp_encoder_angle(
-        &s_elbow_stepper_cfg.encoder, s_open_loop_estimated_encoder_angle);
-
-    const JointAngle estimated_joint_angle = to_joint_angle(
-        &s_elbow_stepper_cfg.encoder, s_open_loop_estimated_encoder_angle);
+    JointAngle estimated_joint_angle;
+    uint32_t token;
+    if (!elbow_open_loop_update(&estimated_joint_angle, &token)) {
+      continue;
+    }
+    if (token) {
+      ESP_ERROR_CHECK_WITHOUT_ABORT(can_send(CAN_ID_ROBOT_ELBOW_UP_DOWN_STOP_ACK,
+                                            (const uint8_t*)&token, sizeof(token), 0));
+    }
     const float can_angle = htolef(estimated_joint_angle.degree);
     const esp_err_t err = can_send(CAN_ID_ROBOT_ELBOW_UP_DOWN_POTENTIOMETER,
                                    (const uint8_t*)&can_angle,
                                    sizeof(can_angle), 0);
     if (err != ESP_OK && can_errors_count++ % 100 == 0) {
+      can_log_twai_status();
       ESP_LOGW(TAG, "Error sending estimated elbow angle: %s, count: %" PRIu32,
                esp_err_to_name(err), can_errors_count);
     }
 
     if (++status_counter >= 100) {
       status_counter = 0;
-      ESP_LOGI(TAG, "Manual test estimate: %.2f deg, speed: %.2f deg/s",
-               estimated_joint_angle.degree, velocity.dps);
+      ESP_LOGI(TAG, "Manual test estimate: %.2f deg", estimated_joint_angle.degree);
     }
   }
 }
 
 void app_main(void) {
   ESP_LOGW(TAG, "ENCODER-FREE MANUAL TEST MODE: boot position is joint 0 deg");
-  esp_err_t stepper_error =
-      stepper_init(&s_elbow_stepper_cfg,
-                   s_open_loop_estimated_encoder_angle,
-                   &s_elbow_stepper_handle);
+  const esp_err_t stepper_error = elbow_open_loop_init(
+      &s_elbow_stepper_cfg, (JointAngle){0.0F},
+      (JointAngle){-kManualTestMaxAbsAngleDeg}, (JointAngle){kManualTestMaxAbsAngleDeg});
   if (stepper_error != ESP_OK) {
     ESP_LOGE(TAG, "Failed to initialize elbow test stepper: %s",
              esp_err_to_name(stepper_error));
@@ -199,6 +185,9 @@ void app_main(void) {
                   TASK_CAN_RX_PRIORITY, NULL) != pdPASS ||
       xTaskCreate(open_loop_stepper_task, "open_loop_stepper",
                   TASK_STACK_DEPTH, NULL, TASK_STEPPER_UPDATE_PRIORITY,
+                  NULL) != pdPASS ||
+      xTaskCreate(can_alert_task, "can_alerts", TASK_STACK_DEPTH, NULL,
+                  TASK_CAN_RX_PRIORITY - 1,
                   NULL) != pdPASS) {
     ESP_LOGE(TAG, "Failed to create encoder-free elbow tasks");
     abort();

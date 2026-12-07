@@ -23,8 +23,10 @@ from aurora.gui.project_support import (
 )
 from aurora.gui.project_support import has_python_dependencies as _has_python_dependencies
 from aurora.paths import RESOURCE_DIRECTORY
+from aurora.recording.common import STOP_COMMAND
+from aurora.robot.can_protocol import AXES
 
-ROBOT_BENCH_AXES = ("elbow", "updown", "upper")
+ROBOT_MONITOR_KEY = "robot-serial-monitor"
 
 
 class ProjectTabsMixin:
@@ -35,11 +37,13 @@ class ProjectTabsMixin:
         self._heading(
             tab,
             "LIMB arm",
-            "Run a simulator demo on this PC or connect to Orin to test the physical arm.",
+            "Use the Orin panel for the bench controls that run on Orin’s desktop.",
         )
+        setup, self._show_robot_setup = self._robot_details(tab, 4, "setup and diagnostics")
+        demos, _ = self._robot_details(tab, 6, "demos")
         demo = self._card(
-            tab,
-            2,
+            demos,
+            0,
             "Simulator demos",
             "Runs offline in the simulator. Press R to replay or B to take over with the keyboard.",
         )
@@ -63,9 +67,9 @@ class ProjectTabsMixin:
             button.pack(side="left", padx=(0, 8))
         can = self._card(
             tab,
-            3,
+            2,
             "Orin connection",
-            "Enter user@host for password login. Use the CAN checks if an axis is missing.",
+            "Use Start CAN after an Orin reboot if the interface is down or missing.",
         )
         self.robot_can_interface = self.session.variables["robot_can_channel"]
         self.robot_orin_host = self.session.variables["robot_orin_host"]
@@ -76,10 +80,6 @@ class ProjectTabsMixin:
         ttk.Label(interface, text="Orin SSH host", style="Card.TLabel").pack(side="left")
         ttk.Entry(interface, textvariable=self.robot_orin_host, width=24).pack(
             side="left", padx=(8, 16)
-        )
-        ttk.Label(interface, text="CAN interface", style="Card.TLabel").pack(side="left")
-        ttk.Entry(interface, textvariable=self.robot_can_interface, width=12).pack(
-            side="left", padx=8
         )
         credentials = ttk.Frame(can, style="Card.TFrame")
         credentials.grid(row=3, column=0, sticky="w", pady=(8, 0))
@@ -96,28 +96,42 @@ class ProjectTabsMixin:
         deploy.grid(row=4, column=0, sticky="w", pady=(10, 0))
         ttk.Button(
             deploy,
-            text="Start CAN",
+            text="Check CAN feedback",
             style="Accent.TButton",
-            command=lambda: self._run_robot_tool("robot_can_start"),
+            command=lambda: self._run_robot_tool("robot_can_feedback"),
         ).pack(side="left", padx=(0, 8))
         ttk.Button(
             deploy,
             text="Check CAN status",
-            style="Accent.TButton",
             command=lambda: self._run_robot_tool("robot_can_status"),
         ).pack(side="left", padx=(0, 8))
         ttk.Button(
             deploy,
-            text="Check CAN feedback",
-            command=lambda: self._run_robot_tool("robot_can_feedback", axes=ROBOT_BENCH_AXES),
+            text="Start CAN",
+            command=lambda: self._run_robot_tool("robot_can_start"),
         ).pack(side="left", padx=(0, 8))
+
+        service = self._card(
+            setup, 0, "CAN maintenance", "Restart the interface or update Orin’s offline kit."
+        )
+        service_actions = ttk.Frame(service, style="Card.TFrame")
+        service_actions.grid(row=2, column=0, sticky="w")
+        ttk.Label(service_actions, text="CAN interface", style="Card.TLabel").pack(side="left")
+        ttk.Entry(service_actions, textvariable=self.robot_can_interface, width=10).pack(
+            side="left", padx=8,
+        )
         ttk.Button(
-            deploy,
+            service_actions,
             text="Restart CAN",
             command=lambda: self._run_robot_tool("robot_can_restart"),
         ).pack(side="left", padx=(0, 8))
-        kit = ttk.Frame(can, style="Card.TFrame")
-        kit.grid(row=5, column=0, sticky="w", pady=(8, 0))
+        ttk.Button(
+            service_actions,
+            text="Elbow echo test (test firmware)",
+            command=lambda: self._run_robot_tool("elbow_can"),
+        ).pack(side="left")
+        kit = ttk.Frame(service, style="Card.TFrame")
+        kit.grid(row=3, column=0, sticky="w", pady=(8, 0))
         ttk.Button(
             kit,
             text="Install offline kit on Orin",
@@ -136,33 +150,72 @@ class ProjectTabsMixin:
             command=lambda: self._open_existing(RESOURCE_DIRECTORY / "docs/orin.md"),
         ).pack(side="left", padx=8)
 
+        gesture = self._card(
+            demos,
+            1,
+            "Physical demo",
+            "Preview the thumbs-up sequence on this PC. Live needs the updated Orin kit and compatible ESP32 firmware.",
+        )
+        gesture_buttons = ttk.Frame(gesture, style="Card.TFrame")
+        gesture_buttons.grid(row=2, column=0, sticky="w")
+        ttk.Button(
+            gesture_buttons, text="Preview thumbs-up",
+            command=lambda: self.workflow.launch("robot_demo", {}),
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            gesture_buttons, text="Open live thumbs-up",
+            command=lambda: self._run_robot_tool("robot_demo", live=True),
+        ).pack(side="left")
+
         motors = self._card(
             tab,
-            4,
-            "Encoder-free motor controls",
-            "Set the current pose as 0° once the connected axes report. Shoulder left/right is disabled.",
+            3,
+            "Motor controls",
+            "Close any other live motor panel before opening one.",
         )
         bench = ttk.Frame(motors, style="Card.TFrame")
         bench.grid(row=2, column=0, sticky="w")
         ttk.Button(
             bench,
-            text="Check elbow CAN",
-            command=lambda: self._run_robot_tool("elbow_can"),
+            text="Open motor panel on Orin",
+            style="Accent.TButton",
+            command=lambda: self._run_robot_tool("robot_orin_panel"),
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            bench,
+            text="Open Windows live panel",
+            command=self._open_live_robot_panel,
         ).pack(side="left", padx=(0, 8))
         ttk.Button(
             bench,
             text="Practise bench controls",
             command=lambda: self.workflow.launch("motor_test", {}),
-        ).pack(side="left", padx=(0, 8))
-        ttk.Button(
-            bench,
-            text="Open live CAN panel",
-            style="Accent.TButton",
-            command=self._open_live_robot_panel,
         ).pack(side="left")
-        firmware = ttk.Frame(tab, style="Page.TFrame")
-        firmware.grid(row=5, column=0, sticky="ew")
+        firmware = ttk.Frame(setup, style="Page.TFrame")
+        firmware.grid(row=1, column=0, sticky="ew")
         self._build_robot_tab(firmware)
+
+    def _robot_details(self, tab, row, label):
+        body = ttk.Frame(tab, style="Page.TFrame")
+        body.columnconfigure(0, weight=1)
+        body.grid(row=row + 1, column=0, sticky="ew")
+        toggle = ttk.Button(tab)
+        toggle.grid(row=row, column=0, sticky="w", pady=(0, 8))
+
+        def show(visible):
+            if visible:
+                body.grid()
+            else:
+                body.grid_remove()
+            toggle.configure(text=("Hide " if visible else "Show ") + label)
+
+        toggle.configure(command=lambda: show(not body.winfo_manager()))
+        show(False)
+        return body, show
+
+    def _open_robot_firmware(self):
+        self.notebook.select(self.tabs["robot"])
+        self._show_robot_setup(True)
 
     def _run_robot_tool(self, key: str, **settings) -> None:
         self.workflow.launch(key, {
@@ -173,7 +226,7 @@ class ProjectTabsMixin:
 
     def _open_live_robot_panel(self):
         self._run_robot_tool(
-            "motor_test", live=True, verified=ROBOT_BENCH_AXES, feedback="estimated",
+            "motor_test", live=True, verified=tuple(AXES), feedback="estimated",
             manual_zero=True,
         )
 
@@ -369,11 +422,25 @@ class ProjectTabsMixin:
 
     def _run_firmware(self, action: str) -> None:
         """Build, flash, or monitor the selected firmware project."""
+        port = self.serial_port.get().strip()
+        if action in {"flash", "monitor"} and not port:
+            messagebox.showerror("Serial port required", "Select or enter the robot serial port.")
+            return
+        if action == "monitor":
+            python = console_python(Path(sys.executable))
+            self._start_program(
+                f"ESP32 serial monitor ({port})",
+                "firmware",
+                [str(python), "-u", "-m", "aurora.robot.serial_monitor", "--port", port],
+                process_key=ROBOT_MONITOR_KEY,
+                stop_input=STOP_COMMAND,
+            )
+            return
         project = self.firmware_projects.get(self.firmware_project.get())
         if project is None:
             messagebox.showinfo("Firmware unavailable", "No supported firmware project was found.")
             return
-        command = firmware_command(project, action, self.serial_port.get().strip())
+        command = firmware_command(project, action, port)
         if command is None:
             messagebox.showerror(
                 "Tool unavailable",
@@ -382,10 +449,6 @@ class ProjectTabsMixin:
             )
             return
 
-        port = self.serial_port.get().strip()
-        if action in {"flash", "monitor"} and not port:
-            messagebox.showerror("Serial port required", "Select or enter the robot serial port.")
-            return
         if action == "flash" and not messagebox.askyesno(
             "Flash robot firmware",
             f"Flash {display_path(project.directory)} to {port}?",

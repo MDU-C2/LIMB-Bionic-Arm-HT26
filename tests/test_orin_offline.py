@@ -24,9 +24,33 @@ from aurora.robot.orin_connection import (
     ORIN_INSTALL_SCRIPT,
     orin_command,
 )
+from aurora.robot.serial_monitor import main as serial_monitor
 
 
 class OrinOfflineTests(unittest.TestCase):
+    def test_robot_serial_monitor_leaves_control_lines_low_when_opening(self):
+        serial_port = Mock()
+        serial_port.__enter__ = Mock(return_value=serial_port)
+        serial_port.__exit__ = Mock()
+        serial_port.open.side_effect = lambda: self.assertEqual(
+            (serial_port.port, serial_port.dtr, serial_port.rts), ("COM7", False, False)
+        )
+        serial = SimpleNamespace(Serial=Mock(return_value=serial_port))
+        with (
+            patch.dict(sys.modules, {"serial": serial}),
+            patch("aurora.robot.serial_monitor.enable_ctrl_break_as_interrupt") as stop,
+        ):
+
+            def read_line(**_):
+                stop.call_args.kwargs["on_stop"]()
+                return b"\x1b[32mTWAI TX success\x1b[0m\r\n"
+
+            serial_port.read_until.side_effect = read_line
+            with patch("builtins.print") as output:
+                self.assertEqual(serial_monitor(["--port", "COM7"]), 0)
+            output.assert_any_call("TWAI TX success", flush=True)
+        serial_port.open.assert_called_once()
+
     def test_start_passes_password_only_on_stdin_and_reports_can0(self):
         setup = "project setup body"
         with (
@@ -64,11 +88,11 @@ class OrinOfflineTests(unittest.TestCase):
             self.assertNotIn(b"\r\n", (kit / "agx_setup_can.sh").read_bytes())
             self.assertEqual((kit / "keep.txt").read_text(encoding="utf-8"), "keep")
 
-    def test_robot_tab_uses_only_the_three_connected_bench_axes(self):
+    def test_live_panel_offers_all_four_axes(self):
         panel = SimpleNamespace(_run_robot_tool=Mock())
         ProjectTabsMixin._open_live_robot_panel(panel)
         self.assertEqual(
-            panel._run_robot_tool.call_args.kwargs["verified"], ("elbow", "updown", "upper")
+            panel._run_robot_tool.call_args.kwargs["verified"], ("elbow", "updown", "leftright", "upper")
         )
 
     def test_jog_clamps_to_the_existing_bench_range(self):
@@ -161,7 +185,9 @@ class OrinOfflineTests(unittest.TestCase):
 
     def test_direct_panel_uses_manual_zero_with_estimated_feedback(self):
         settings = {
-            "host": "robot@orin", "live": True, "manual_zero": True,
+            "host": "robot@orin",
+            "live": True,
+            "manual_zero": True,
             "verified": ["elbow", "updown"],
         }
         self.assertIn("--manual-zero", arguments_for("motor_test", settings))
@@ -191,6 +217,7 @@ class OrinOfflineTests(unittest.TestCase):
                         "README.txt",
                         "agx_setup_can.sh",
                         "can_protocol.py",
+                        "demo_sequence.py",
                         "robot_link.py",
                         "test_elbow_can.py",
                     },
@@ -205,7 +232,9 @@ import io
 import struct
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
-from robot_link import BITRATE, Bench, FRAME, bind_feedback_socket, socket, watch_feedback
+from can_protocol import AXES
+from demo_sequence import DEMO_AXES, STOP_ACK, build_sequence
+from robot_link import BITRATE, Bench, DemoBench, FRAME, bind_feedback_socket, socket, watch_feedback
 
 bus = Mock()
 with (
@@ -229,7 +258,8 @@ with (
     patch("robot_link.socket.socket", return_value=listener, create=True),
     patch.object(socket, "AF_CAN", 29, create=True),
     patch.object(socket, "CAN_RAW", 1, create=True),
-    patch("robot_link.bind_feedback_socket"),
+    patch.object(socket, "SOL_CAN_RAW", 101, create=True),
+    patch.object(socket, "CAN_RAW_ERR_FILTER", 2, create=True),
     patch("robot_link.link_status", return_value=status),
     patch("robot_link.monotonic", side_effect=[0, 0.1, 3.1]),
     redirect_stdout(io.StringIO()) as output,
@@ -237,6 +267,26 @@ with (
     assert watch_feedback("can0", ["elbow", "updown"]) == 0
 assert "0x4A2): 1 frame" in output.getvalue()
 assert "0x4A0): no valid angle frames" in output.getvalue()
+assert "CAN frames from all IDs: 1" in output.getvalue()
+listener.send.assert_not_called()
+
+for frame, expected in (
+    (FRAME.pack(0x123, 8, bytes(8)), "CAN activity was seen"),
+    (FRAME.pack(0x20000008, 8, bytes(8)), "CAN error frames: 1"),
+):
+    listener.recv.return_value = frame
+    with (
+        patch("robot_link.socket.socket", return_value=listener, create=True),
+        patch.object(socket, "AF_CAN", 29, create=True),
+        patch.object(socket, "CAN_RAW", 1, create=True),
+        patch.object(socket, "SOL_CAN_RAW", 101, create=True),
+        patch.object(socket, "CAN_RAW_ERR_FILTER", 2, create=True),
+        patch("robot_link.link_status", return_value=status),
+        patch("robot_link.monotonic", side_effect=[0, 0.1, 3.1]),
+        redirect_stdout(io.StringIO()) as output,
+    ):
+        assert watch_feedback("can0", ["updown"]) == 1
+    assert expected in output.getvalue()
 listener.send.assert_not_called()
 
 commands = []
@@ -293,6 +343,58 @@ with patch("robot_link.sleep"):
     bench.stop_active()
 assert [call.args for call in bench.transmit.call_args_list] == [(0x140, b""), (0x140, b"")]
 assert not bench.active
+
+targets = {"updown": -10, "upper": 3, "elbow": 5, "wrist": 3}
+sequence = list(build_sequence(targets))
+assert all(step.axis != "leftright" for step in sequence)
+previous = 0
+for step in sequence:
+    if step.axis == "updown" and step.kind == "move":
+        assert abs(step.target - previous) <= 5
+        previous = step.target
+assert previous == -10
+
+commands.clear()
+events.clear()
+demo = DemoBench(DEMO_AXES, lambda ident, data: commands.append((ident, data)),
+                 lambda event, **fields: events.append(event), now=0)
+
+def report_zero(when):
+    for axis in DEMO_AXES:
+        demo.receive(FRAME.pack(AXES[axis][3], 4, struct.pack("<f", 0)), when)
+
+request = {"op": "start_demo", "targets": {**targets, "updown": 0, "upper": 0, "elbow": 0}}
+try:
+    demo.command(request, 0)
+except ValueError:
+    pass
+else:
+    raise AssertionError("Demo started without joint feedback")
+assert not commands
+report_zero(0)
+assert demo.command(request, 0)
+assert demo.tick(0)
+assert [ident for ident, _ in commands] == list(range(0x261, 0x266))
+for now in (1, 2, 3, 4):
+    assert demo.command({"op": "heartbeat"}, now)
+    report_zero(now)
+assert demo.tick(4.2)
+ident, token = commands[-1]
+assert ident == AXES["updown"][2] and len(token) == 4
+demo.receive(FRAME.pack(STOP_ACK["updown"], 4, bytes(4)), 4.3)
+assert demo.tick(4.4) and commands[-1] == (ident, token)
+demo.receive(FRAME.pack(STOP_ACK["updown"], 4, token), 4.5)
+assert demo.tick(4.5)
+assert commands[-1][0] == AXES["upper"][2]
+assert demo.command({"op": "heartbeat"}, 5)
+try:
+    demo.tick(5.6)
+except RuntimeError as error:
+    assert "STOP acknowledgement" in str(error)
+    demo.stop_active()
+else:
+    raise AssertionError("Demo continued without a matching STOP acknowledgement")
+assert commands[-3:] == [(0x122, b""), (0x160, b""), (0x161, b"")]
 """
             result = subprocess.run(
                 [sys.executable, "-S", "-c", script],

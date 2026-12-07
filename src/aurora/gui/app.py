@@ -315,7 +315,7 @@ class ProjectGui(
             state="disabled" if running or not firmware_ready or not port_ready else "normal"
         )
         self.monitor_button.configure(
-            state="disabled" if running or not firmware_ready or not port_ready else "normal"
+            state="disabled" if running or not port_ready else "normal"
         )
         ble_monitor_running = self.ble_reader is not None and self.ble_reader.thread.is_alive()
         self.stop_button.configure(state="normal" if running or ble_monitor_running else "disabled")

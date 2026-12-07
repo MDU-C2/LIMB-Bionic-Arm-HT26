@@ -48,6 +48,7 @@ def bundle_bytes() -> bytes:
     scripts = RESOURCE_DIRECTORY / "scripts/orin"
     files = [
         Path(__file__).with_name("can_protocol.py"),
+        Path(__file__).with_name("demo_sequence.py"),
         *(scripts / name for name in ("robot_link.py", "test_elbow_can.py", "agx_setup_can.sh")),
     ]
     contents = BytesIO()

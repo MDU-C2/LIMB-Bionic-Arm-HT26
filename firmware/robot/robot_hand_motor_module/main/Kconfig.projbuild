@@ -1,5 +1,10 @@
 mainmenu "Robot hand motor module"
     menu "LIMB config"
+        config AURORA_HAND_DEMO_HOME
+            bool "Start the hand and wrist at logical zero"
+            default y
+            help
+                Use the minimum configured servo angles as the thumbs-up demo reference.
         config IMU_ENABLED
             bool "Enable IMU"
             default y

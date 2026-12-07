@@ -9,14 +9,17 @@ import json
 import math
 import os
 import re
+import secrets
 import select
 import signal
 import socket
 import struct
 import sys
+from collections import Counter
 from time import monotonic, sleep
 
 from can_protocol import (
+    ARRIVAL_TOLERANCE_DEG,
     AXES,
     BENCH_PROTOCOL_VERSION,
     FEEDBACK_TIMEOUT,
@@ -25,19 +28,32 @@ from can_protocol import (
     BenchMotion,
     payload,
 )
+from demo_sequence import (
+    DEMO_AXES,
+    DEMO_DEFAULTS,
+    DEMO_PROTOCOL,
+    FINGER_STOP,
+    STOP_ACK,
+    WRIST_STOP,
+    build_sequence,
+)
 from test_elbow_can import BITRATE, FRAME, STANDARD_DATA_MASK, link_status, run_test
 
 HEARTBEAT_TIMEOUT = 1.5
 REPORT_AXES = {report: key for key, (_, _, _, report) in AXES.items()}
 CAN_ERR_FLAG = 0x20000000
 CAN_ERR_BUSOFF = 0x40
+CAN_ERR_MASK = 0x1FFFFFFF
 STOP_ATTEMPTS = 3
 TEMPORARY_TX_ERRORS = {errno.EAGAIN, errno.EWOULDBLOCK, errno.ENOBUFS}
 
 
-def bind_feedback_socket(bus, interface, axes):
+def bind_feedback_socket(bus, interface, axes, extra_ids=()):
     """Receive only selected joint data frames and controller bus-off events."""
-    filters = b"".join(struct.pack("=II", AXES[key][3], STANDARD_DATA_MASK) for key in axes)
+    identifiers = [AXES[key][3] for key in axes]
+    filters = b"".join(
+        struct.pack("=II", ident, STANDARD_DATA_MASK) for ident in (*identifiers, *extra_ids)
+    )
     bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, filters)
     bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_ERR_FILTER, struct.pack("=I", CAN_ERR_BUSOFF))
     bus.bind((interface,))
@@ -167,12 +183,139 @@ def emit(event, **fields):
         raise OSError("Incomplete desktop status write")
 
 
-def run_bench(interface, axes):
+class DemoBench(Bench):
+    """Run the gesture on Orin with the same watchdog as the manual bench."""
+
+    def __init__(self, axes, transmit, publish, now):
+        super().__init__(axes, transmit, self.bench_event, now)
+        self.publish = publish
+        self.steps = None
+        self.step = None
+        self.deadline = 0.0
+        self.token = None
+        self.armed_axis = None
+        self.used = False
+
+    def bench_event(self, event, **fields):
+        self.publish(event, **fields)
+        if event == "stopped":
+            raise RuntimeError(fields["reason"])
+        if event == "reached":
+            self.step = None
+
+    def command(self, data, now):
+        operation = data.get("op") if isinstance(data, dict) else None
+        if operation in ("heartbeat", "close"):
+            return super().command(data, now)
+        if operation == "stop_demo":
+            self.stop_active()
+            return False
+        if operation != "start_demo" or self.used:
+            raise ValueError("Start a fresh demo session after restoring the reference pose.")
+        if now - self.heartbeat >= HEARTBEAT_TIMEOUT:
+            return False
+        for axis in DEMO_AXES:
+            angle, stamp = self.feedback.get(axis, (math.nan, -math.inf))
+            if now - stamp >= FEEDBACK_TIMEOUT:
+                raise ValueError(f"Waiting for fresh angle estimates from {AXES[axis][0]}.")
+            if abs(angle) > ARRIVAL_TOLERANCE_DEG:
+                raise ValueError(f"{AXES[axis][0]} needs to be at its firmware 0° reference.")
+        targets = data.get("targets")
+        if not isinstance(targets, dict) or set(targets) != set(DEMO_DEFAULTS):
+            raise ValueError("Provide targets for each demo axis.")
+        if any(type(value) not in (int, float) for value in targets.values()):
+            raise ValueError("Targets must be numbers.")
+        self.steps = iter(tuple(build_sequence(targets)))
+        self.used = True
+        self.publish("progress", message="Demo started.")
+        return True
+
+    def receive(self, frame, now):
+        super().receive(frame, now)
+        if self.token is None or len(frame) != FRAME.size:
+            return
+        ident, size, data = FRAME.unpack(frame)
+        if (
+            ident == STOP_ACK[self.step.axis]
+            and size == len(self.token)
+            and data[:size] == self.token
+        ):
+            self.token = None
+            self.step = None
+            self.armed_axis = None
+
+    def tick(self, now):
+        if not super().tick(now):
+            return False
+        if self.steps is None:
+            return True
+        if self.step is not None:
+            if self.step.kind == "timed" and now >= self.deadline:
+                self.step = None
+            elif self.token is not None and now >= self.deadline:
+                raise RuntimeError(
+                    f"No matching STOP acknowledgement for {AXES[self.step.axis][0]}."
+                )
+            else:
+                return True
+        self.step = next(self.steps, None)
+        if self.step is None:
+            self.steps = None
+            self.publish(
+                "complete", message="Thumbs-up sequence finished. Servo position is unmeasured."
+            )
+            return True
+        kind, label, axis, target, frames, delay = self.step
+        self.publish("progress", message=label)
+        if kind == "move":
+            try:
+                self.armed_axis = axis
+                super().command({"op": "move", "axis": axis, "target": target, "speed": 1.0}, now)
+            except ValueError as error:
+                raise RuntimeError(f"{AXES[axis][0]}: {error}") from error
+        elif kind == "stop":
+            self.armed_axis = axis
+            self.token = struct.pack("<I", secrets.randbelow(0xFFFFFFFF) + 1)
+            self.transmit(AXES[axis][2], self.token)
+            self.deadline = now + 1.0
+        else:
+            for ident, data in frames:
+                self.transmit(ident, data)
+            self.deadline = now + delay
+        return True
+
+    def stop_active(self):
+        if self.steps is None:
+            return
+        self.steps = None
+        failures = []
+        if self.armed_axis is not None:
+            try:
+                self.stop(self.armed_axis)
+            except OSError as error:
+                failures.append(f"{AXES[self.armed_axis][0]}: {error}")
+        for ident in (WRIST_STOP, FINGER_STOP):
+            try:
+                self.transmit(ident, b"")
+            except OSError as error:
+                failures.append(f"0x{ident:03X}: {error}")
+        if failures:
+            self.publish("fault", message="STOP transmission failed: " + "; ".join(failures))
+        else:
+            self.publish("progress", message="STOP requested for active axes. Verify at the arm.")
+
+
+def run_bench(interface, axes, *, demo=False):
     state, rate, modes, _, _ = link_status(interface)
-    if state != "ERROR-ACTIVE" or rate != BITRATE or modes & {"LOOPBACK", "LISTEN-ONLY"}:
-        raise RuntimeError(f"{interface} must be ERROR-ACTIVE at 1 Mbit/s in normal mode")
+    restricted_modes = modes & {"LOOPBACK", "LISTEN-ONLY"}
+    if state != "ERROR-ACTIVE" or rate != BITRATE or restricted_modes:
+        mode = ", ".join(sorted(restricted_modes)) or "normal mode"
+        raise RuntimeError(
+            f"{interface} is {state} at {rate} bit/s ({mode}). "
+            "Live motor control requires ERROR-ACTIVE at 1 Mbit/s in normal mode."
+        )
     with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as can:
-        bind_feedback_socket(can, interface, axes)
+        bind_feedback_socket(can, interface, axes, STOP_ACK.values() if demo else ())
         can.setblocking(False)
         # A stalled SSH output pipe must not keep the bench open or delay STOP.
         os.set_blocking(sys.stdout.fileno(), False)
@@ -181,11 +324,11 @@ def run_bench(interface, axes):
             if can.send(FRAME.pack(ident, len(data), data)) != FRAME.size:
                 raise OSError("Incomplete CAN frame transmission")
 
-        bench = Bench(axes, transmit, emit, monotonic())
+        bench = (DemoBench if demo else Bench)(axes, transmit, emit, monotonic())
         source = sys.stdin.fileno()
         pending = b""
         try:
-            emit("ready", version=BENCH_PROTOCOL_VERSION)
+            emit("ready", version=DEMO_PROTOCOL if demo else BENCH_PROTOCOL_VERSION)
             while True:
                 inputs, _, _ = select.select([source, can], [], [], 0.1)
                 if not bench.tick(monotonic()):
@@ -221,9 +364,14 @@ def watch_feedback(interface, axes):
     state, rate, _, before, _ = link_status(interface)
     print(f"{interface}: {state} at {rate} bit/s. Listening for 3 seconds.", flush=True)
     observations = {key: [0, None, None] for key in axes}
+    data_ids = Counter()
+    errors = Counter()
     bus_off = False
     with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as can:
-        bind_feedback_socket(can, interface, observations)
+        can.setsockopt(
+            socket.SOL_CAN_RAW, socket.CAN_RAW_ERR_FILTER, struct.pack("=I", CAN_ERR_MASK)
+        )
+        can.bind((interface,))
         deadline = monotonic() + 3.0
         while (remaining := deadline - monotonic()) > 0:
             can.settimeout(remaining)
@@ -231,7 +379,14 @@ def watch_feedback(interface, axes):
                 frame = can.recv(FRAME.size)
             except socket.timeout:  # noqa: UP041 - required on Python 3.8
                 break
-            bus_off |= is_bus_off(frame)
+            if len(frame) != FRAME.size:
+                continue
+            ident, size, _ = FRAME.unpack(frame)
+            if ident & CAN_ERR_FLAG:
+                errors[ident & CAN_ERR_MASK] += 1
+                bus_off |= is_bus_off(frame)
+                continue
+            data_ids[ident, size] += 1
             decoded = decode_angle(frame)
             if decoded is not None and decoded[0] in observations:
                 key, value = decoded
@@ -242,21 +397,37 @@ def watch_feedback(interface, axes):
                 stats[2] = value
     for key, (count, first, last) in observations.items():
         label, _, _, ident = AXES[key]
-        result = f"{count} frames, {first:.2f} to {last:.2f} deg" if count else "no valid angle frames"
+        result = (
+            f"{count} frames, {first:.2f} to {last:.2f} deg" if count else "no valid angle frames"
+        )
         print(f"{label} (0x{ident:03X}): {result}")
+    if data_ids:
+        counts = ", ".join(
+            f"0x{ident:X}/{size} bytes ×{count}" for (ident, size), count in data_ids.most_common(6)
+        )
+        print(f"CAN frames from all IDs: {sum(data_ids.values())}. Most frequent: {counts}")
+    if errors:
+        classes = ", ".join(f"0x{mask:X} ×{count}" for mask, count in errors.most_common(6))
+        print(f"CAN error frames: {sum(errors.values())}. Error class masks: {classes}")
     state, rate, modes, after, counters = link_status(interface)
     changes = {key: after[key] - value for key, value in before.items()}
     print(f"CAN after listen: {state}, TX/RX errors {counters}, counter changes {changes}")
     if bus_off:
         print("CAN controller entered BUS-OFF during the check.", flush=True)
-    if not any(item[0] for item in observations.values()):
-        print("No selected axis sent angle feedback. Check ESP32 and transceiver power and CAN wiring.")
+    has_angles = any(item[0] for item in observations.values())
+    if not data_ids and not errors:
+        print(
+            "No traffic received on any CAN ID. Check ESP32/transceiver logic power and CAN wiring."
+        )
+    elif not has_angles:
+        print("CAN activity was seen, but the selected axes sent no valid angle frames.")
     return int(
         bus_off
         or state != "ERROR-ACTIVE"
         or rate != BITRATE
         or bool(modes & {"LOOPBACK", "LISTEN-ONLY"})
-        or not any(item[0] for item in observations.values())
+        or not has_angles
+        or bool(errors)
         or any(changes.values())
     )
 
@@ -267,7 +438,7 @@ def interrupt(signum, frame):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "elbow", "feedback", "bench"))
+    parser.add_argument("action", choices=("status", "elbow", "feedback", "bench", "demo"))
     parser.add_argument("--interface", default="can0")
     parser.add_argument("--count", type=int, default=10)
     parser.add_argument("--axes", nargs="+", choices=tuple(AXES), default=[])
@@ -278,7 +449,7 @@ def main(argv=None):
         parser.error("Probe count must be between 1 and 100")
     if args.action == "bench" and not args.axes:
         parser.error("Choose at least one verified bench axis")
-    if args.action == "bench":
+    if args.action in {"bench", "demo"}:
         for name in ("SIGTERM", "SIGHUP"):
             if hasattr(signal, name):
                 signal.signal(getattr(signal, name), interrupt)
@@ -293,12 +464,14 @@ def main(argv=None):
             return run_test(args.count, args.interface)
         elif args.action == "feedback":
             return watch_feedback(args.interface, args.axes or AXES)
+        elif args.action == "demo":
+            run_bench(args.interface, DEMO_AXES, demo=True)
         else:
             run_bench(args.interface, args.axes)
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, RuntimeError) as error:
-        if args.action == "bench":
+        if args.action in {"bench", "demo"}:
             with contextlib.suppress(OSError):
                 emit("fault", message=str(error))
         print(f"Orin CAN: {error}", file=sys.stderr, flush=True)

@@ -4,6 +4,7 @@
 import argparse
 from io import BytesIO
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from aurora.paths import RESOURCE_DIRECTORY
@@ -62,30 +63,44 @@ def bundle_bytes() -> bytes:
     return contents.getvalue()
 
 
-def build_bundle(output: Path) -> None:
+def build_bundle(output: Path, *, replace: bool = False) -> None:
     data = bundle_bytes()
-    output = output.resolve()
+    output = output.expanduser().absolute()
     output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("xb") as destination:
+    if replace:
+        if output.suffix.lower() != ".zip":
+            raise ValueError("Choose a .zip file for the offline Orin kit.")
+        temporary = None
         try:
-            destination.write(data)
-        except BaseException:
-            destination.close()
-            output.unlink()
-            raise
+            with NamedTemporaryFile(dir=output.parent, suffix=".tmp", delete=False) as destination:
+                temporary = Path(destination.name)
+                destination.write(data)
+            temporary.replace(output)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+    else:
+        with output.open("xb") as destination:
+            try:
+                destination.write(data)
+            except BaseException:
+                destination.close()
+                output.unlink()
+                raise
     print(f"Saved offline Orin kit: {output}", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--replace", action="store_true", help="Replace the existing ZIP.")
     args = parser.parse_args(argv)
     enable_ctrl_break_as_interrupt(stdin_stop=True)
     try:
-        build_bundle(args.output)
+        build_bundle(args.output, replace=args.replace)
     except KeyboardInterrupt:
         return 130
-    except OSError as error:
+    except (OSError, ValueError) as error:
         print(f"Orin export failed: {error}", flush=True)
         return 1
     return 0

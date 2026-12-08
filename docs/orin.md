@@ -97,6 +97,13 @@ shoulder open-loop profile the angles are estimated, and elbow SPI feedback is
 unavailable. The calibrated elbow profile requires the measured calibration for
 the installed assembly.
 
+Live motor commands on Orin wait for a SocketCAN transmit confirmation before
+another frame is queued. A timeout ends the session and prevents further motion
+commands. The confirmation shows CAN transmission, and joint feedback or an
+explicit STOP acknowledgement is needed to verify the receiving controller's
+response. If a timeout leaves packets pending, close the panel and power off
+the motor drivers before restarting CAN.
+
 ## Check one controller at a time
 
 Use **Check CAN feedback** to listen for three seconds. With the current offline
@@ -126,9 +133,17 @@ controller’s logical angles and do not display a measured position.
    ESP32 or reopening the panel.
 4. Tap or hold **−** and **+** to jog. Releasing lets the current 1° step finish.
    Enter an angle and press **Enter**, or click
-   **Send entered targets** to send all filled rows. Each arm target
-   must be within 5° of the latest estimate and within ±10° of the original
-   ESP32 boot angle. Speed is limited to 1°/s.
+   **Send entered targets** to send all filled rows. **Open hand** and
+   **Close hand** send the five finger targets without requiring arm angle
+   feedback. For individual finger positions, edit the corresponding row.
+   The close preset leaves the thumb at 0° as in Christian’s demo.
+
+   The **Arm travel** and **Speed cap** fields default to ±10° from the
+   ESP32 boot pose and 1°/s. You can raise them after flashing the updated
+   shoulder or encoder-free elbow firmware. The shoulder bounds are ±60°,
+   the elbow bound is ±90°, and the firmware speed cap is 10°/s. Each
+   joint row sets its own requested speed. The panel zero shifts the
+   displayed angle, while the ESP32 boot pose defines the travel bounds.
 5. Check that the joint stopped after **Stop**. **Esc** requests **Stop all**.
    If the connection drops or the
    joint fails to stop, use the physical cutoff. Orin attempts to send STOP

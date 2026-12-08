@@ -27,6 +27,8 @@ static const char* const TAG = "Shoulder module";
 
 // This build estimates position by counting STEP pulses from the pose at boot.
 static const bool kEnableOpenLoopControl = true;
+static const float kOpenLoopMaxAbsAngleDeg = 60.0f;
+static const float kOpenLoopMaxSpeedDps = 10.0f;
 
 //TODO: configuration need to be updated for the new encoders and stepper motors. The gear ratios and other parameters may need to be adjusted based on the specific hardware being used.
 
@@ -411,7 +413,8 @@ static void can_rx_task([[maybe_unused]] void* arg) {
     if (!isfinite(joint_angle.degree) || !isfinite(target_velocity.dps) ||
         target_velocity.dps <= 0.0f ||
         (kEnableOpenLoopControl &&
-         (fabsf(joint_angle.degree) > 10.0f || target_velocity.dps > 1.0f))) {
+         (fabsf(joint_angle.degree) > kOpenLoopMaxAbsAngleDeg ||
+          target_velocity.dps > kOpenLoopMaxSpeedDps))) {
       ESP_LOGW(TAG, "Rejected invalid %s actuation command", axis->name);
       continue;
     }

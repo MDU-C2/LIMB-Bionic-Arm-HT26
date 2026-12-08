@@ -839,6 +839,7 @@ class WorkflowTools:
                 title=setting.label,
                 defaultextension=suffix,
                 initialfile=Path(variable.get()).name or "export" + suffix,
+                **({"confirmoverwrite": False} if setting.replace_existing else {}),
             )
         else:
             selected = filedialog.askopenfilename(title=setting.label)

@@ -14,20 +14,24 @@ import select
 import signal
 import socket
 import struct
+import subprocess
 import sys
 from collections import Counter
 from time import monotonic, sleep
 
 from can_protocol import (
+    ADJUSTABLE_LIMITS_PROTOCOL_VERSION,
     ARRIVAL_TOLERANCE_DEG,
     AXES,
+    DEFAULT_JOINT_SPEED_DPS,
     FEEDBACK_TIMEOUT,
-    MAX_STEP_DEG,
-    MOTION_TIMEOUT,
+    MAX_ABS_TARGET_DEG,
     MOTOR_AXES,
-    POSE_PROTOCOL_VERSION,
     SERVO_AXES,
+    SERVO_LIMITS,
     BenchMotion,
+    joint_limits,
+    move_timeout,
     payload,
     servo_payload,
 )
@@ -48,6 +52,10 @@ CAN_ERR_FLAG = 0x20000000
 CAN_ERR_BUSOFF = 0x40
 CAN_ERR_MASK = 0x1FFFFFFF
 STOP_ATTEMPTS = 3
+TX_CONFIRM_TIMEOUT = 0.1
+TX_FRAME_INTERVAL = 0.003
+SERVO_FRAME_INTERVAL = 0.015
+FINGER_AXES = frozenset(SERVO_AXES) - {"wrist"}
 TEMPORARY_TX_ERRORS = {errno.EAGAIN, errno.EWOULDBLOCK, errno.ENOBUFS}
 
 
@@ -60,6 +68,67 @@ def bind_feedback_socket(bus, interface, axes, extra_ids=()):
     bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, filters)
     bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_ERR_FILTER, struct.pack("=I", CAN_ERR_BUSOFF))
     bus.bind((interface,))
+
+
+class ConfirmedCanTransmitter:
+    """Keep at most one frame awaiting the driver's transmit echo."""
+
+    def __init__(self, bus, interface, axes):
+        self.bus = bus
+        self.interface = interface
+        self.pending = None
+        self.next_send = 0.0
+        self.servo_ids = {FINGER_STOP}
+        ids = {FINGER_STOP}
+        for axis in axes:
+            move_id, stop_id = MOTOR_AXES[axis][1:3]
+            ids.update((move_id, stop_id))
+            if axis in SERVO_AXES:
+                self.servo_ids.update((move_id, stop_id))
+        filters = b"".join(struct.pack("=II", ident, STANDARD_DATA_MASK) for ident in sorted(ids))
+        bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, filters)
+        bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_RECV_OWN_MSGS, 1)
+        bus.bind((interface,))
+        bus.setblocking(False)
+
+    def confirm(self, timeout):
+        pending = self.pending
+        deadline = monotonic() + timeout
+        while True:
+            readable, _, _ = select.select([self.bus], [], [], max(0.0, deadline - monotonic()))
+            if not readable:
+                break
+            try:
+                received, _, flags, _ = self.bus.recvmsg(FRAME.size)
+            except BlockingIOError:
+                break
+            if flags & socket.MSG_CONFIRM and received == pending:
+                self.pending = None
+                return
+            if monotonic() >= deadline:
+                break
+        ident = FRAME.unpack(pending)[0]
+        raise TimeoutError(
+            errno.ETIMEDOUT,
+            f"{self.interface} did not confirm CAN TX 0x{ident:03X}. "
+            "Motor commands suspended. Close the panel and clear CAN with motor-driver power off.",
+        )
+
+    def __call__(self, ident, data):
+        if self.pending is not None:
+            # A late echo can make room for a cleanup STOP. Never enqueue behind an unconfirmed frame.
+            self.confirm(0.0)
+        delay = self.next_send - monotonic()
+        if delay > 0:
+            sleep(delay)
+        frame = FRAME.pack(ident, len(data), data)
+        if self.bus.send(frame) != FRAME.size:
+            raise OSError("Incomplete CAN frame transmission")
+        self.pending = frame
+        self.next_send = monotonic() + (
+            SERVO_FRAME_INTERVAL if ident in self.servo_ids else TX_FRAME_INTERVAL
+        )
+        self.confirm(TX_CONFIRM_TIMEOUT)
 
 
 def is_bus_off(frame):
@@ -136,7 +205,7 @@ class Bench:
         key = data.get("axis")
         if not isinstance(key, str) or key not in self.axes:
             raise ValueError("Axis is not included in this bench session")
-        if key in self.active or key in self.servo_deadlines:
+        if key in self.active:
             raise ValueError("Stop the current test before sending another target")
         target, speed = data.get("target"), data.get("speed")
         if type(target) not in (int, float) or type(speed) not in (int, float):
@@ -144,24 +213,25 @@ class Bench:
         if now - self.heartbeat >= HEARTBEAT_TIMEOUT:
             raise ValueError("The desktop connection has expired")
         if key in SERVO_AXES:
-            if not any(
-                axis in AXES and now - stamp < FEEDBACK_TIMEOUT
-                for axis, (_, stamp) in self.feedback.items()
-            ):
-                raise ValueError("Wait for fresh arm feedback before moving a servo")
-            return key, servo_payload(key, target, speed), None
+            body = servo_payload(key, target, speed)
+            return key, body, None, move_timeout(SERVO_LIMITS[key][0], speed)
         angle, stamp = self.feedback.get(key, (math.nan, -math.inf))
         if now - stamp >= FEEDBACK_TIMEOUT or not math.isfinite(angle):
             raise ValueError("Waiting for fresh joint feedback")
-        body = payload(target, speed)
-        if abs(target - angle) > MAX_STEP_DEG:
-            raise ValueError("Target is too far from the reported joint angle")
-        return key, body, BenchMotion(angle, target, now)
+        travel, speed_limit = joint_limits(
+            key, data.get("travel", MAX_ABS_TARGET_DEG),
+            data.get("speed_limit", DEFAULT_JOINT_SPEED_DPS),
+        )
+        body = payload(target, speed, travel=travel, speed_limit=speed_limit)
+        if abs(angle) > travel and abs(target) >= abs(angle):
+            raise ValueError("The target must move the joint back inside the selected range")
+        timeout = move_timeout(abs(target - angle), speed)
+        return key, body, BenchMotion(angle, target, now, timeout), timeout
 
     def submit_move(self, command, now):
-        key, body, motion = command
+        key, body, motion, timeout = command
         if motion is None:
-            self.servo_deadlines[key] = now + MOTION_TIMEOUT
+            self.servo_deadlines[key] = now + timeout
         else:
             self.active[key] = motion
         self.transmit(MOTOR_AXES[key][1], body)
@@ -178,9 +248,6 @@ class Bench:
         if operation == "close":
             return False
         if operation == "pose":
-            if self.pose_axes & (self.active.keys() | self.servo_deadlines.keys()):
-                raise ValueError("Wait for the current coordinated pose to finish")
-            self.pose_axes.clear()
             targets = data.get("targets")
             if not isinstance(targets, list) or not 1 <= len(targets) <= len(self.axes):
                 raise ValueError("Enter targets for one or more enabled axes")
@@ -194,12 +261,14 @@ class Bench:
                     raise ValueError("Each pose axis must appear once")
                 keys.add(command[0])
                 commands.append(command)
-            self.pose_axes.update(keys)
+            if keys & AXES.keys():
+                if self.pose_axes & self.active.keys():
+                    raise ValueError("Wait for the current coordinated arm pose to finish")
+                self.pose_axes = keys
+            else:
+                self.pose_axes.difference_update(keys)
             for command in commands:
                 self.submit_move(command, now)
-                # The hand board shares a small receive queue across all servos.
-                if command[0] in SERVO_AXES:
-                    sleep(0.002)
             return True
         key = data.get("axis")
         if not isinstance(key, str) or key not in self.axes:
@@ -210,7 +279,10 @@ class Bench:
             return True
         if operation != "move":
             raise ValueError("Unknown bench command")
-        self.submit_move(self.prepare_move(data, now), now)
+        command = self.prepare_move(data, now)
+        if key in SERVO_AXES:
+            self.pose_axes.discard(key)
+        self.submit_move(command, now)
         return True
 
     def tick(self, now):
@@ -218,8 +290,8 @@ class Bench:
             angle, stamp = self.feedback[key]
             reason = None
             if now - stamp >= FEEDBACK_TIMEOUT:
-                reason = "Feedback timeout: no fresh joint angle"
-            elif now - motion.started_at >= MOTION_TIMEOUT:
+                reason = f"Feedback timeout: last angle {angle:.2f}° from boot, {now - stamp:.1f}s old"
+            elif now - motion.started_at >= motion.timeout:
                 reason = motion.timeout_reason(angle)
             if reason:
                 stopped = [key] if key not in self.pose_axes else list(
@@ -227,14 +299,19 @@ class Bench:
                 )
                 for axis in stopped:
                     self.stop(axis)
-                    self.emit("stopped", axis=axis, reason=reason)
+                    axis_reason = reason if axis == key else f"Stopped with {AXES[key][0]} after its timeout"
+                    self.emit("stopped", axis=axis, reason=axis_reason)
                 break
-        fresh_arm = any(now - stamp < FEEDBACK_TIMEOUT for _, stamp in self.feedback.values())
-        for key, deadline in list(self.servo_deadlines.items()):
-            if not fresh_arm or now >= deadline:
+        expired_servos = [key for key, deadline in self.servo_deadlines.items() if now >= deadline]
+        grouped_fingers = FINGER_AXES.issubset(expired_servos)
+        if grouped_fingers:
+            self.transmit(FINGER_STOP, b"")
+        for key in expired_servos:
+            if grouped_fingers and key in FINGER_AXES:
+                self.servo_deadlines.pop(key)
+            else:
                 self.stop(key)
-                reason = "Timed servo STOP submitted" if fresh_arm else "Servo stopped after feedback loss"
-                self.emit("stopped", axis=key, reason=reason)
+            self.emit("stopped", axis=key, reason="Timed servo STOP submitted")
         self.pose_axes.intersection_update(self.active.keys() | self.servo_deadlines.keys())
         return now - self.heartbeat < HEARTBEAT_TIMEOUT
 
@@ -367,6 +444,35 @@ class DemoBench(Bench):
             self.publish("progress", message="STOP requested for active axes. Verify at the arm.")
 
 
+def read_transmit_queue(interface):
+    """Read Linux queue counters without sending CAN frames."""
+    try:
+        output = subprocess.check_output(
+            ["tc", "-s", "qdisc", "show", "dev", interface],
+            text=True, timeout=0.25, stderr=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sent = re.search(r"Sent\s+\d+\s+bytes\s+(\d+)\s+pkt\s+\(dropped\s+(\d+)", output)
+    backlog = re.search(r"backlog\s+\S+\s+(\d+)p", output)
+    if sent and backlog:
+        return int(sent[1]), int(sent[2]), int(backlog[1])
+    return None
+
+
+def require_transmit_progress(interface):
+    queue = read_transmit_queue(interface)
+    if queue is None or queue[2] == 0:
+        return
+    sleep(0.06)
+    second = read_transmit_queue(interface)
+    if second is not None and second[2] > 0 and second[0] == queue[0]:
+        raise ValueError(
+            f"{interface} transmit queue is stalled ({second[2]} pending, {second[1]} dropped). "
+            "Close the motor panel and use Restart CAN with motor-driver power off."
+        )
+
+
 def run_bench(interface, axes, *, demo=False):
     state, rate, modes, _, _ = link_status(interface)
     restricted_modes = modes & {"LOOPBACK", "LISTEN-ONLY"}
@@ -377,21 +483,21 @@ def run_bench(interface, axes, *, demo=False):
             f"{interface} is {state} at {rate} bit/s ({mode}). "
             "Live motor control requires ERROR-ACTIVE at 1 Mbit/s in normal mode."
         )
-    with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as can:
+    with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as can, socket.socket(
+        socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW
+    ) as tx_can:
         bind_feedback_socket(can, interface, axes, STOP_ACK.values() if demo else ())
         can.setblocking(False)
         # A stalled SSH output pipe must not keep the bench open or delay STOP.
         os.set_blocking(sys.stdout.fileno(), False)
 
-        def transmit(ident, data):
-            if can.send(FRAME.pack(ident, len(data), data)) != FRAME.size:
-                raise OSError("Incomplete CAN frame transmission")
-
+        tx_axes = (*axes, *SERVO_AXES) if demo else axes
+        transmit = ConfirmedCanTransmitter(tx_can, interface, tx_axes)
         bench = (DemoBench if demo else Bench)(axes, transmit, emit, monotonic())
         source = sys.stdin.fileno()
         pending = b""
         try:
-            emit("ready", version=DEMO_PROTOCOL if demo else POSE_PROTOCOL_VERSION, can_state=state)
+            emit("ready", version=DEMO_PROTOCOL if demo else ADJUSTABLE_LIMITS_PROTOCOL_VERSION, can_state=state)
             while True:
                 inputs, _, _ = select.select([source, can], [], [], 0.1)
                 if not bench.tick(monotonic()):
@@ -421,6 +527,7 @@ def run_bench(interface, axes, *, demo=False):
                                 if (current != "ERROR-ACTIVE" or current_rate != BITRATE
                                         or current_modes & {"LOOPBACK", "LISTEN-ONLY"}):
                                     raise ValueError(f"{interface} is {current}. Wait for ERROR-ACTIVE before moving.")
+                                require_transmit_progress(interface)
                             if not bench.command(command, monotonic()):
                                 return
                         except (ValueError, OverflowError) as error:
@@ -433,6 +540,12 @@ def run_bench(interface, axes, *, demo=False):
                                 emit("error", message=str(error), rejected=attempted)
                             else:
                                 emit("error", message=str(error))
+        except OSError as error:
+            if error.errno == errno.ENOBUFS:
+                queue = read_transmit_queue(interface)
+                details = f" ({queue[2]} pending, {queue[1]} dropped)" if queue is not None else ""
+                raise RuntimeError(f"{interface} transmit queue is full{details}") from error
+            raise
         finally:
             bench.stop_active()
 

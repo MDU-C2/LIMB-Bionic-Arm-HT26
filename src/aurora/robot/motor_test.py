@@ -12,18 +12,22 @@ from tkinter import messagebox, ttk
 
 from aurora.recording.common import enable_ctrl_break_as_interrupt
 from aurora.robot.can_protocol import (
+    ADJUSTABLE_LIMITS_PROTOCOL_VERSION,
     AXES,
     BENCH_PROTOCOL_VERSION,
+    DEFAULT_JOINT_SPEED_DPS,
     FEEDBACK_TIMEOUT,
-    JOG_SPEED_DPS,
+    FINGER_POSES,
     MAX_ABS_TARGET_DEG,
-    MAX_STEP_DEG,
-    MOTION_TIMEOUT,
+    MAX_TRAVEL_DEG,
     MOTOR_AXES,
     POSE_PROTOCOL_VERSION,
     SERVO_AXES,
+    SERVO_LIMITS,
     BenchMotion,
     jog_target,
+    joint_limits,
+    move_timeout,
     payload,
     servo_payload,
 )
@@ -101,6 +105,8 @@ def main():
     use_entered_targets = a.manual_zero or not a.live
     zero_offsets = {}
     pending_stops = set()
+    travel_setting = tk.StringVar(value=f"{MAX_ABS_TARGET_DEG:g}")
+    speed_setting = tk.StringVar(value=f"{DEFAULT_JOINT_SPEED_DPS:g}")
     header = ttk.Frame(root)
     header.grid(row=0, column=0, columnspan=6, sticky="ew", padx=8, pady=10)
     title = "Live motor controls" if a.live else "Motor controls preview"
@@ -136,24 +142,30 @@ def main():
     enable_ctrl_break_as_interrupt(stdin_stop=True, on_stop=closing.set)
 
     def write(s):
+        print(s, flush=True)
         log.configure(state="normal")
         log.insert("end", s + "\n")
         log.see("end")
         log.configure(state="disabled")
 
-    def send(key, data):
+    def send(key, data, **limits):
         ident = MOTOR_AXES[key][1 if data else 2]
         if remote:
             if data:
                 target, speed = struct.unpack("<ff", data)
-                remote.send("move", axis=key, target=target, speed=speed)
+                remote.send("move", axis=key, target=target, speed=speed, **limits)
             else:
                 remote.send("stop", axis=key)
         elif bus is not None:
             bus.send(
                 can.Message(arbitration_id=ident, data=data, is_extended_id=False), timeout=0.1
             )
-        write(("Request" if a.live else "Preview") + f" 0x{ident:03X}  {data.hex(' ')}")
+        label = MOTOR_AXES[key][0]
+        if data:
+            target, speed = struct.unpack("<ff", data)
+            write(f"{label}: requested {target:.2f}° at {speed:g}°/s (CAN 0x{ident:03X}).")
+        else:
+            write(f"{label}: STOP requested (CAN 0x{ident:03X}).")
 
     def stop(keys):
         requested = False
@@ -162,7 +174,7 @@ def main():
             held_jogs.pop(key, None)
             if a.live and key not in a.verified:
                 continue
-            if a.manual_zero and key not in zero_offsets and key not in active:
+            if a.manual_zero and key in AXES and key not in zero_offsets and key not in active:
                 continue
             requested = True
             try:
@@ -200,7 +212,7 @@ def main():
         if a.manual_zero and remote and remote_version < BENCH_PROTOCOL_VERSION:
             raise ValueError("Update the offline Orin kit to enable motion.")
         angle = fresh_angle(key)
-        if a.manual_zero and abs(angle) > MAX_ABS_TARGET_DEG:
+        if a.manual_zero and abs(angle) > MAX_TRAVEL_DEG[key] + 0.01:
             raise ValueError(f"{label} is outside the ESP32 bench range.")
         return angle
 
@@ -212,14 +224,18 @@ def main():
             raise ValueError(f"Waiting for {AXES[key][0]} STOP to be submitted on Orin.")
         return angle
 
+    def can_zero_arm():
+        return not (active.keys() & AXES.keys() or pending_stops & AXES.keys())
+
     def zero_pose():
-        if active or pending_stops:
+        if not can_zero_arm():
             return
         offsets = available_offsets()
         if offsets:
             zero_offsets.clear()
             zero_offsets.update(offsets)
-            for key, (_, current, target, _) in fields.items():
+            for key in AXES:
+                _, current, target, _ = fields[key]
                 target.set("")
                 if key in offsets:
                     current.set("0.00")
@@ -241,21 +257,40 @@ def main():
         relative = angle - zero_offsets.get(key, 0)
         status.set(f"{AXES[key][0]} reached {relative:.2f}° ({a.feedback} feedback).")
 
+    def arm_limits(key):
+        travel, speed_limit = joint_limits(
+            key,
+            read_number(travel_setting.get(), "an arm travel limit"),
+            read_number(speed_setting.get(), "an arm speed cap"),
+        )
+        if remote and remote_version < ADJUSTABLE_LIMITS_PROTOCOL_VERSION and (
+            travel > MAX_ABS_TARGET_DEG or speed_limit > DEFAULT_JOINT_SPEED_DPS
+        ):
+            raise ValueError("Update the Orin helper before increasing arm limits.")
+        return {"travel": travel, "speed_limit": speed_limit}
+
+    def arm_command(key, target, speed, angle, limits):
+        data = payload(target, speed, **limits)
+        timeout = move_timeout(abs(target - angle), speed)
+        return key, data, timeout, limits
+
     def submit(commands):
         try:
             grouped = remote and remote_version >= POSE_PROTOCOL_VERSION and len(commands) > 1
             pose = []
-            for key, data in commands:
+            for key, data, timeout, limits in commands:
                 target, speed = struct.unpack("<ff", data)
+                if remote and remote_version < ADJUSTABLE_LIMITS_PROTOCOL_VERSION:
+                    limits = {}
                 if a.live:
                     now = time.monotonic()
-                    active[key] = now + MOTION_TIMEOUT + (0.5 if remote else 0)
+                    active[key] = now + timeout + (0.5 if remote else 0)
                     if bus is not None:
-                        local_motion[key] = BenchMotion(fresh_angle(key), target, now)
+                        local_motion[key] = BenchMotion(fresh_angle(key), target, now, timeout)
                 if grouped:
-                    pose.append({"axis": key, "target": target, "speed": speed})
+                    pose.append({"axis": key, "target": target, "speed": speed, **limits})
                 else:
-                    send(key, data)
+                    send(key, data, **limits)
                 if use_entered_targets:
                     fields[key][2].set("")
                 if not a.live:
@@ -265,7 +300,7 @@ def main():
                         fields[key][1].set(f"{target:.2f} (preview)")
             if grouped:
                 remote.send("pose", targets=pose)
-                write("Coordinated pose requested for " + ", ".join(MOTOR_AXES[key][0] for key, _ in commands))
+                write("Targets submitted for " + ", ".join(MOTOR_AXES[key][0] for key, *_ in commands))
         except Exception as exc:
             write(f"TX failed: {exc}")
             stop(list(active))
@@ -275,13 +310,14 @@ def main():
     def jog_command(key, direction):
         if key in active:
             raise ValueError(f"{AXES[key][0]} is moving. Wait for its target or press Stop.")
-        if a.live:
-            angle = live_angle(key)
-            if remote and remote_version < BENCH_PROTOCOL_VERSION:
-                raise ValueError("Update the offline Orin kit to enable jog controls.")
-        else:
-            angle = readings.get(key, (0.0, 0))[0]
-        return key, payload(jog_target(angle, direction), JOG_SPEED_DPS)
+        angle = live_angle(key) if a.live else readings.get(key, (0.0, 0))[0]
+        if remote and remote_version < BENCH_PROTOCOL_VERSION:
+            raise ValueError("Update the offline Orin kit to enable jog controls.")
+        limits = arm_limits(key)
+        requested_speed = read_number(fields[key][3].get(), f"a speed for {AXES[key][0]}")
+        return arm_command(
+            key, jog_target(angle, direction, limits["travel"]), requested_speed, angle, limits
+        )
 
     def jog(key, direction):
         try:
@@ -375,39 +411,44 @@ def main():
                 widget.state(["disabled"])
         fields[key] = selected, current, target, speed
 
+    def servo_command(key, target, speed):
+        label = MOTOR_AXES[key][0]
+        if a.live:
+            if key not in a.verified:
+                raise ValueError(f"{label} is not enabled for this session.")
+            if not remote_ready or remote_version < POSE_PROTOCOL_VERSION:
+                raise ValueError(remote_problem or "Waiting for the Orin pose controller.")
+            if key in pending_stops:
+                raise ValueError(f"Waiting for {label} STOP to be submitted on Orin.")
+        data = servo_payload(key, target, speed)
+        return key, data, move_timeout(SERVO_LIMITS[key][0], speed), {}
+
+    def send_hand_pose(pose):
+        try:
+            commands = [
+                servo_command(key, angle, 25.0)
+                for key, angle in FINGER_POSES[pose].items()
+                if not a.live or key in a.verified
+            ]
+            if not commands:
+                raise ValueError("No fingers are enabled for this session.")
+        except ValueError as exc:
+            status.set(str(exc))
+        else:
+            submit(commands)
+        update_start_button()
+
     def absolute_command(key):
         label = MOTOR_AXES[key][0]
-        if key in active:
-            raise ValueError(f"{label} is moving. Wait for its target or press Stop.")
         _, _, tgt, vel = fields[key]
         target = read_number(tgt.get(), f"a target in degrees for {label}")
         speed = read_number(vel.get(), f"a speed in degrees per second for {label}")
         if key in SERVO_AXES:
-            if a.live:
-                if key not in a.verified:
-                    raise ValueError(f"{label} is not enabled for this session.")
-                if not remote_ready or remote_version < POSE_PROTOCOL_VERSION:
-                    raise ValueError(remote_problem or "Waiting for the Orin pose controller.")
-                if key in pending_stops:
-                    raise ValueError(f"Waiting for {label} STOP to be submitted on Orin.")
-                if not any(time.monotonic() - stamp < FEEDBACK_TIMEOUT for _, stamp in readings.values()):
-                    raise ValueError("Wait for fresh arm feedback before moving a servo.")
-            return key, servo_payload(key, target, speed)
-        if a.live:
-            measured = live_angle(key)
-        offset = zero_offsets.get(key, 0)
-        target += offset
-        if a.manual_zero and abs(target) > MAX_ABS_TARGET_DEG:
-            low, high = -MAX_ABS_TARGET_DEG - offset, MAX_ABS_TARGET_DEG - offset
-            raise ValueError(f"{label} accepts {low:.2f}° to {high:.2f}° from the selected zero.")
-        data = payload(target, speed)
-        if a.live and abs(target - measured) > MAX_STEP_DEG:
-            relative = measured - zero_offsets.get(key, 0)
-            raise ValueError(
-                f"{label} target must be within {MAX_STEP_DEG:g}° of its "
-                f"reported angle ({relative:.2f}°)."
-            )
-        return key, data
+            return servo_command(key, target, speed)
+        if key in active:
+            raise ValueError(f"{label} is moving. Wait for its target or press Stop.")
+        angle = live_angle(key) if a.live else readings.get(key, (0.0, 0))[0]
+        return arm_command(key, target + zero_offsets.get(key, 0), speed, angle, arm_limits(key))
 
     def checked_commands():
         if remote_problem:
@@ -435,7 +476,7 @@ def main():
 
     def update_start_button():
         if zero_button is not None:
-            enabled = not active and not pending_stops and bool(available_offsets())
+            enabled = can_zero_arm() and bool(available_offsets())
             zero_button.state(["!disabled"] if enabled else ["disabled"])
         for key, buttons in jog_buttons.items():
             for direction, button in buttons.items():
@@ -487,6 +528,7 @@ def main():
                 remote_ready = True
                 remote_version = event.get("version", 0)
                 can_state = event.get("can_state", "ERROR-ACTIVE")
+                write(f"Orin connected. CAN {can_state}.")
                 if can_state != "ERROR-ACTIVE":
                     status.set(f"CAN is {can_state}. Listening for feedback while CAN recovers.")
                 elif a.manual_zero and remote_version >= BENCH_PROTOCOL_VERSION:
@@ -501,7 +543,11 @@ def main():
                 active.pop(event["axis"], None)
                 held_jogs.pop(event["axis"], None)
                 pending_stops.discard(event["axis"])
-                status.set(f"{event['axis']}: {event['reason']}. Check that the joint stopped.")
+                label = MOTOR_AXES[event["axis"]][0]
+                message = f"{label}: {event['reason']}"
+                write(message)
+                status.set(message if event["reason"] == "Timed servo STOP submitted"
+                           else f"{message}. Check that the joint stopped.")
             elif kind == "fault":
                 remote_reported_fault = True
                 raise OSError(event["message"])
@@ -602,16 +648,25 @@ def main():
     ttk.Button(root, text="STOP ALL", command=lambda: stop(a.verified if a.live else MOTOR_AXES)).grid(
         row=controls_row, column=3, columnspan=3, sticky="ew", padx=8, pady=8
     )
+    options = ttk.Frame(root)
+    options.grid(row=controls_row + 1, column=0, columnspan=6, sticky="ew", padx=8)
+    ttk.Button(options, text="Open hand", command=lambda: send_hand_pose("open")).pack(side="left")
+    ttk.Button(options, text="Close hand", command=lambda: send_hand_pose("close")).pack(side="left", padx=6)
+    ttk.Label(options, text="Arm travel ±° from boot").pack(side="left", padx=(12, 4))
+    ttk.Entry(options, textvariable=travel_setting, width=5).pack(side="left")
+    ttk.Label(options, text="Speed cap °/s").pack(side="left", padx=(12, 4))
+    ttk.Entry(options, textvariable=speed_setting, width=5).pack(side="left")
+
     ttk.Label(root, textvariable=status, wraplength=680).grid(
-        row=controls_row + 1, column=0, columnspan=6, pady=6
+        row=controls_row + 2, column=0, columnspan=6, pady=6
     )
     ttk.Label(root, textvariable=readiness, wraplength=600).grid(
-        row=controls_row + 2, column=0, columnspan=6, pady=(0, 6)
+        row=controls_row + 3, column=0, columnspan=6, pady=(0, 6)
     )
-    log.grid(row=controls_row + 4, column=0, columnspan=6, padx=8, pady=8)
+    log.grid(row=controls_row + 5, column=0, columnspan=6, padx=8, pady=8)
     ttk.Label(
         root, text="Enter sends the current row. Hold to jog. Releasing finishes the current step. Esc stops all."
-    ).grid(row=controls_row + 3, column=0, columnspan=6, pady=(0, 4))
+    ).grid(row=controls_row + 4, column=0, columnspan=6, pady=(0, 4))
 
     pressed_keys = set()
 
@@ -619,7 +674,7 @@ def main():
         if event.keysym == "Escape":
             stop(a.verified if a.live else MOTOR_AXES)
             return "break"
-        if isinstance(event.widget, tk.Entry):
+        if isinstance(event.widget, (tk.Entry, ttk.Entry)):
             return None
         shortcut = event.keysym if len(event.keysym) > 1 else event.keysym.lower()
         for key, shortcuts in JOG_KEYS.items():
@@ -644,6 +699,12 @@ def main():
 
     root.bind("<ButtonRelease-1>", lambda _: end_hold("mouse"))
     root.bind("<FocusOut>", lambda _: root.after_idle(clear_holds))
+    def limits_changed(*_):
+        held_jogs.clear()
+        update_start_button()
+
+    for setting in (travel_setting, speed_setting):
+        setting.trace_add("write", limits_changed)
     for selected, _, target, speed in fields.values():
         for variable in (selected, target, speed):
             variable.trace_add("write", lambda *_: update_start_button())

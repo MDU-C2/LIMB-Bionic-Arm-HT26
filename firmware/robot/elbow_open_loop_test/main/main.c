@@ -15,8 +15,8 @@
 
 static const char* const TAG = "Elbow motor test";
 
-static const float kManualTestMaxAbsAngleDeg = 10.0f;
-static const float kManualTestMaxSpeedDps = 1.0f;
+static const float kManualTestMaxAbsAngleDeg = 90.0f;
+static const float kManualTestMaxSpeedDps = 10.0f;
 
 enum {
   // Elbow V3.0 CAN transceiver connector J5.

@@ -217,6 +217,26 @@ class OrinOfflineTests(unittest.TestCase):
         self.assertEqual(command[-7:], ["bench", "--interface", "can0", "--axes", *axes])
         ast.parse(ORIN_POSE_SCRIPT, feature_version=(3, 8))
 
+    def test_gui_export_replaces_existing_zip_and_preserves_it_if_replace_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "AURORA-Orin-Offline.zip"
+            output.write_bytes(b"previous export")
+            self.assertEqual(
+                arguments_for("orin_bundle", {"output": str(output)}),
+                ["--replace", "--output", str(output.absolute())],
+            )
+            with (
+                patch.object(Path, "replace", side_effect=PermissionError("file is open")),
+                self.assertRaises(PermissionError),
+            ):
+                build_bundle(output, replace=True)
+            self.assertEqual(output.read_bytes(), b"previous export")
+            self.assertEqual(list(output.parent.iterdir()), [output])
+            build_bundle(output, replace=True)
+            with ZipFile(output) as package:
+                self.assertIsNone(package.testzip())
+                self.assertIn("robot_link.py", package.namelist())
+
     def test_export_is_standalone_and_stops_when_desktop_goes_away(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary)
@@ -246,7 +266,7 @@ import io
 import struct
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
-from can_protocol import AXES
+from can_protocol import AXES, FINGER_POSES, BenchMotion
 from demo_sequence import DEMO_AXES, STOP_ACK, build_sequence
 from robot_link import BITRATE, Bench, DemoBench, FRAME, bind_feedback_socket, socket, watch_feedback
 
@@ -302,6 +322,64 @@ for frame, expected in (
         assert watch_feedback("can0", ["updown"]) == 1
     assert expected in output.getvalue()
 listener.send.assert_not_called()
+
+from robot_link import ConfirmedCanTransmitter, FINGER_STOP
+
+body = struct.pack("<ff", 1, 1)
+frame = FRAME.pack(0x220, 8, body)
+stop_frame = FRAME.pack(0x120, 0, b"")
+tx_socket = Mock()
+tx_socket.send.return_value = FRAME.size
+with (
+    patch.object(socket, "SOL_CAN_RAW", 101, create=True),
+    patch.object(socket, "CAN_RAW_FILTER", 1, create=True),
+    patch.object(socket, "CAN_RAW_RECV_OWN_MSGS", 4, create=True),
+    patch.object(socket, "MSG_CONFIRM", 2048, create=True),
+    patch("robot_link.select.select") as select,
+    patch("robot_link.sleep"),
+):
+    tx = ConfirmedCanTransmitter(tx_socket, "can0", ["updown"])
+    ready = ([tx_socket], [], [])
+    empty = ([], [], [])
+    select.side_effect = [ready, ready]
+    tx_socket.recvmsg.side_effect = [(frame, [], 0, None), (frame, [], 2048, None)]
+    tx(0x220, body)
+    assert tx.pending is None
+    assert tx_socket.send.call_count == 1
+
+    select.side_effect = [empty, empty, ready, ready]
+    tx_socket.recvmsg.side_effect = [(frame, [], 2048, None), (stop_frame, [], 2048, None)]
+    for _ in range(2):
+        try:
+            tx(0x220, body)
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("A frame with no TX confirmation did not block the next send")
+    assert tx_socket.send.call_count == 2
+    tx(0x120, b"")
+    assert tx_socket.send.call_count == 3
+    assert tx.pending is None
+
+from robot_link import read_transmit_queue, require_transmit_progress
+sample = " Sent 1792 bytes 112 pkt (dropped 74, overlimits 0 requeues 6)\\n backlog 176b 11p requeues 6"
+with patch("robot_link.subprocess.check_output", return_value=sample):
+    assert read_transmit_queue("can0") == (112, 74, 11)
+with (
+    patch("robot_link.read_transmit_queue", side_effect=[(112, 74, 11), (112, 74, 11)]),
+    patch("robot_link.sleep"),
+):
+    try:
+        require_transmit_progress("can0")
+    except ValueError as error:
+        assert "11 pending, 74 dropped" in str(error)
+    else:
+        raise AssertionError("A stalled transmit queue did not block a move")
+with (
+    patch("robot_link.read_transmit_queue", side_effect=[(112, 74, 1), (113, 74, 0)]),
+    patch("robot_link.sleep"),
+):
+    require_transmit_progress("can0")
 
 commands = []
 events = []
@@ -380,6 +458,49 @@ assert commands == [(0x220, struct.pack("<ff", 1, 1)), (0x260, struct.pack("<ff"
 assert bench.command({"op": "heartbeat"}, 2.4)
 assert bench.tick(2.6)
 assert (0x120, b"") in commands and (0x160, b"") in commands
+
+diagnostic = BenchMotion(9.9986, 10.9984, 0).timeout_reason(10.0)
+assert "angle did not change" in diagnostic
+assert "start 10.00°, last 10.00°, target 11.00° from boot" in diagnostic
+assert "target not reached" in BenchMotion(0, -5, 0).timeout_reason(-3)
+
+commands.clear()
+hand = Bench(FINGER_POSES["open"], lambda ident, data: commands.append((ident, data)),
+             lambda *args, **kwargs: None, now=0)
+for now, pose in ((0, "open"), (0.25, "close")):
+    with patch("robot_link.sleep"):
+        assert hand.command({"op": "pose", "targets": [
+            {"axis": key, "target": angle, "speed": 25}
+            for key, angle in FINGER_POSES[pose].items()
+        ]}, now)
+assert [ident for ident, _ in commands] == list(range(0x261, 0x266)) * 2
+assert [struct.unpack("<ff", data)[0] for _, data in commands] == [0] * 5 + [0, 85, 90, 50, 90]
+hand.stop_active()
+assert set(ident for ident, _ in commands[-5:]) == set(range(0x162, 0x167))
+commands.clear()
+hand.servo_deadlines = {axis: 1.0 for axis in FINGER_POSES["open"]}
+assert hand.tick(1.0)
+assert commands == [(FINGER_STOP, b"")]
+assert not hand.servo_deadlines
+
+
+commands.clear()
+bench = Bench(["elbow", "updown"], lambda ident, data: commands.append((ident, data)),
+              lambda *args, **kwargs: None, now=0)
+for axis in ("elbow", "updown"):
+    bench.receive(FRAME.pack(AXES[axis][3], 4, struct.pack("<f", 0)), 0)
+move = {"op": "move", "axis": "elbow", "target": 90, "speed": 10}
+for invalid in (move, {**move, "axis": "updown", "travel": 90, "speed_limit": 10}):
+    try:
+        bench.command(invalid, 0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Motion outside the selected or firmware range was accepted")
+assert not commands
+assert bench.command({**move, "travel": 90, "speed_limit": 10}, 0)
+assert commands == [(0x240, struct.pack("<ff", 90, 10))]
+assert bench.active["elbow"].timeout == 12
 
 targets = {"updown": -10, "upper": 3, "elbow": 5, "wrist": 3}
 sequence = list(build_sequence(targets))

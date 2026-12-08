@@ -21,6 +21,7 @@ class Setting:
     choices: tuple = ()
     minimum: float | None = None
     maximum: float | None = None
+    replace_existing: bool = False
 
 
 @dataclass(frozen=True)
@@ -578,9 +579,10 @@ TOOLS = {
     "orin_bundle": Tool(
         "Export offline Orin kit",
         "aurora.robot.orin_bundle",
-        (Setting("output", "New Orin ZIP", "--output", kind="save_zip"),),
+        (Setting("output", "Orin ZIP", "--output", kind="save_zip", replace_existing=True),),
         (),
-        "Save the minimal CAN tools and setup instructions as a ZIP to copy to Orin.",
+        "Save the offline kit as a ZIP. Exporting to the same path replaces the previous ZIP.",
+        prefix=("--replace",),
     ),
     "dynamics": Tool(
         "Inspect robot dynamics",
@@ -789,7 +791,10 @@ def arguments_for(key: str, values: dict) -> list[str]:
             "new_directory",
             "output_directory",
         } or setting.kind.startswith("save_"):
-            path = Path(value).expanduser().resolve()
+            path = Path(value).expanduser()
+            path = path.absolute() if setting.replace_existing else path.resolve()
+            if setting.replace_existing and (path.suffix.lower() != ".zip" or path.is_dir()):
+                raise ValueError(f"{setting.label}: choose a .zip file.")
             if setting.kind in {"file", "file_optional"} and not path.is_file():
                 raise ValueError(f"{setting.label}: choose an existing file.")
             if setting.kind == "directory" and not path.is_dir():
@@ -798,7 +803,7 @@ def arguments_for(key: str, values: dict) -> list[str]:
                 raise ValueError(f"{setting.label}: choose an existing recording.")
             if (
                 setting.kind == "new_directory" or setting.kind.startswith("save_")
-            ) and path.exists():
+            ) and path.exists() and not setting.replace_existing:
                 raise ValueError(f"{setting.label} already exists. Choose a new output.")
             value = str(path)
         if setting.key == "mode":

@@ -29,14 +29,22 @@ SERVO_LIMITS = {
 }
 MOTOR_AXES = {**AXES, **SERVO_AXES}
 MAX_ABS_TARGET_DEG = 10.0
-MAX_STEP_DEG = 5.0
+DEFAULT_JOINT_SPEED_DPS = 1.0
+MAX_TRAVEL_DEG = {"elbow": 90.0, "updown": 60.0, "leftright": 60.0, "upper": 60.0}
+MAX_JOINT_SPEED_DPS = 10.0
+MAX_MOVE_SECONDS = 120.0
+FINGER_POSES = {
+    "open": {key: 0.0 for key in SERVO_AXES if key != "wrist"},
+    "close": {key: 0.0 if key == "thumb" else limit
+              for key, (limit, _) in SERVO_LIMITS.items() if key != "wrist"},
+}
 FEEDBACK_TIMEOUT = 1.5
 MOTION_TIMEOUT = 7.0
 JOG_STEP_DEG = 1.0
-JOG_SPEED_DPS = 1.0
 ARRIVAL_TOLERANCE_DEG = 0.1
 BENCH_PROTOCOL_VERSION = 2
 POSE_PROTOCOL_VERSION = 3
+ADJUSTABLE_LIMITS_PROTOCOL_VERSION = 4
 
 
 def servo_payload(axis, target, speed):
@@ -48,22 +56,37 @@ def servo_payload(axis, target, speed):
     return struct.pack("<ff", target, speed)
 
 
-def payload(target, speed):
-    """Encode a limited absolute joint target and velocity in degrees."""
-    if not math.isfinite(speed) or not 0 < speed <= 1:
-        raise ValueError("Speed must be greater than 0 and at most 1 degree/s.")
-    if not math.isfinite(target) or abs(target) > MAX_ABS_TARGET_DEG:
-        raise ValueError(f"Target must be within ±{MAX_ABS_TARGET_DEG:g} degrees for a bench test.")
+def joint_limits(axis, travel, speed):
+    if type(travel) not in (int, float) or not 0 < travel <= 90:
+        raise ValueError("Arm travel limit must be greater than 0° and at most 90°.")
+    if type(speed) not in (int, float) or not 0 < speed <= MAX_JOINT_SPEED_DPS:
+        raise ValueError("Arm speed cap must be greater than 0 and at most 10°/s.")
+    return min(travel, MAX_TRAVEL_DEG[axis]), speed
+
+
+def move_timeout(distance, speed):
+    seconds = distance / speed + 3.0
+    if not math.isfinite(seconds) or seconds > MAX_MOVE_SECONDS:
+        raise ValueError("Choose a faster speed or shorter move. The maximum motion time is 120 seconds.")
+    return max(MOTION_TIMEOUT, seconds)
+
+
+def payload(target, speed, *, travel=MAX_ABS_TARGET_DEG, speed_limit=DEFAULT_JOINT_SPEED_DPS):
+    """Encode an absolute joint target and velocity in degrees."""
+    if not math.isfinite(speed) or not 0 < speed <= speed_limit:
+        raise ValueError(f"Speed must be greater than 0 and at most {speed_limit:g}°/s.")
+    if not math.isfinite(target) or abs(target) > travel:
+        raise ValueError(f"Target must be within ±{travel:g}° of the ESP32 boot pose.")
     return struct.pack("<ff", target, speed)
 
 
-def jog_target(angle, direction):
-    """Translate a single button press into a bounded absolute CAN target."""
+def jog_target(angle, direction, travel=MAX_ABS_TARGET_DEG):
+    """Translate a jog into a bounded absolute CAN target."""
     if type(direction) is not int or direction not in (-1, 1):
         raise ValueError("Choose a positive or negative jog.")
-    if not math.isfinite(angle) or abs(angle) > MAX_ABS_TARGET_DEG:
+    if not math.isfinite(angle) or abs(angle) > travel:
         raise ValueError("The reported angle is outside the bench range.")
-    target = min(MAX_ABS_TARGET_DEG, max(-MAX_ABS_TARGET_DEG, angle + JOG_STEP_DEG * direction))
+    target = min(travel, max(-travel, angle + JOG_STEP_DEG * direction))
     if abs(target - angle) <= ARRIVAL_TOLERANCE_DEG:
         raise ValueError("The joint is at the bench limit in that direction.")
     return target
@@ -72,10 +95,11 @@ def jog_target(angle, direction):
 class BenchMotion:
     """Track a submitted target using reported angles, which may be estimates."""
 
-    def __init__(self, start, target, now):
+    def __init__(self, start, target, now, timeout=MOTION_TIMEOUT):
         self.start = start
         self.target = target
         self.started_at = now
+        self.timeout = timeout
         self.near_since = None
 
     def reached(self, angle, now):
@@ -87,6 +111,7 @@ class BenchMotion:
         return now - self.near_since >= 0.15
 
     def timeout_reason(self, angle):
+        detail = f"start {self.start:.2f}°, last {angle:.2f}°, target {self.target:.2f}° from boot"
         if abs(angle - self.start) <= ARRIVAL_TOLERANCE_DEG:
-            return "Movement timeout: the reported angle did not change"
-        return "Movement timeout: the reported angle did not reach the target"
+            return f"Movement timeout: angle did not change ({detail})"
+        return f"Movement timeout: target not reached ({detail})"

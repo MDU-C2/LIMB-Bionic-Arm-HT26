@@ -23,7 +23,7 @@
 static const char* const TAG = "Shoulder module";
 
 // Set true and rebuild to use the shoulder CAN commands with counted STEP pulses.
-static const bool kEnableOpenLoopControl = false;
+static const bool kEnableOpenLoopControl = true;
 
 //TODO: configuration need to be updated for the new encoders and stepper motors. The gear ratios and other parameters may need to be adjusted based on the specific hardware being used.
 

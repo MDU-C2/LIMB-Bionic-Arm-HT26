@@ -99,18 +99,13 @@ the installed assembly.
 
 ## Check one controller at a time
 
-Use **Robot → Open motor panel on Orin** to launch the existing Christian
-motor panel on Orin’s desktop over SSH. It uses
-`~/LIMB-HT25/src/.venv/bin/python` and
-`~/aurora-christian-demo/motor_control.py` with the tested up/down, upper,
-elbow, wrist and hand selection. Close the panel on Orin when finished.
-The launch uses the existing CAN configuration.
-
 Use **Check CAN feedback** to listen for three seconds. With the current offline
 kit installed, Activity shows all four angle IDs, other observed IDs, error
 frames and the change in bus counters. This check and **Check CAN status** can
 run with motor power on or off. Keep the ESP32s and both CAN transceivers powered.
-The live panel includes all four axes. Jogging an axis requires fresh angle feedback and a zero reference for that axis.
+The motor panel includes shoulder, elbow, wrist and fingers. Arm jog requires fresh
+angle feedback and a zero reference for that axis. Servo targets use the hand
+controller’s logical angles and do not display a measured position.
 
 1. With `elbow_can_test` flashed and the joint disconnected from motor power,
    open **Show setup and diagnostics** and run **Elbow echo test (test firmware)**. Look for matching replies and unchanged error
@@ -120,8 +115,8 @@ The live panel includes all four axes. Jogging an axis requires fresh angle feed
   AGX Orin CAN0 header uses J30 pin 31 for CAN0_DOUT and pin 29 for
   CAN0_DIN. With both ends powered off, expect about 60 Ω across CANH
   and CANL on a bus with two 120 Ω terminations.
-2. Use **Practise bench controls** on the PC or open **Open Windows live panel**
-   to connect to Orin and listen for shoulder and elbow angles. Use the
+2. Use **Practise bench controls** on the PC or choose **Open AURORA motor panel**
+   to connect to Orin and listen for shoulder and elbow angles. The live panel sends its CAN helper over the local SSH link. Use the
    encoder-free shoulder and elbow bench firmware, an unloaded and supported
    arm, and a physical power cutoff.
 3. With the arm stationary in the pose you choose, click **Set current pose
@@ -129,8 +124,9 @@ The live panel includes all four axes. Jogging an axis requires fresh angle feed
    The ESP32s estimate movement from their boot pose, and the panel sends
    no motor command when setting zero. Set zero again after restarting an
    ESP32 or reopening the panel.
-4. Jog with **−** and **+**, enter an angle and press **Enter**, or click
-   **Send entered targets** to send all filled rows. Each entered target
+4. Tap or hold **−** and **+** to jog. Releasing lets the current 1° step finish.
+   Enter an angle and press **Enter**, or click
+   **Send entered targets** to send all filled rows. Each arm target
    must be within 5° of the latest estimate and within ±10° of the original
    ESP32 boot angle. Speed is limited to 1°/s.
 5. Check that the joint stopped after **Stop**. **Esc** requests **Stop all**.

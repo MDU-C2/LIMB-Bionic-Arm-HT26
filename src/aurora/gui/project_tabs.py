@@ -24,7 +24,7 @@ from aurora.gui.project_support import (
 from aurora.gui.project_support import has_python_dependencies as _has_python_dependencies
 from aurora.paths import RESOURCE_DIRECTORY
 from aurora.recording.common import STOP_COMMAND
-from aurora.robot.can_protocol import AXES
+from aurora.robot.can_protocol import MOTOR_AXES
 
 ROBOT_MONITOR_KEY = "robot-serial-monitor"
 
@@ -37,7 +37,7 @@ class ProjectTabsMixin:
         self._heading(
             tab,
             "LIMB arm",
-            "Use the Orin panel for the bench controls that run on Orin’s desktop.",
+            "Check CAN feedback, then open the AURORA motor panel.",
         )
         setup, self._show_robot_setup = self._robot_details(tab, 4, "setup and diagnostics")
         demos, _ = self._robot_details(tab, 6, "demos")
@@ -171,19 +171,14 @@ class ProjectTabsMixin:
             tab,
             3,
             "Motor controls",
-            "Close any other live motor panel before opening one.",
+            "Set arm zero, then jog a joint or send arm, wrist and finger targets together.",
         )
         bench = ttk.Frame(motors, style="Card.TFrame")
         bench.grid(row=2, column=0, sticky="w")
         ttk.Button(
             bench,
-            text="Open motor panel on Orin",
+            text="Open AURORA motor panel",
             style="Accent.TButton",
-            command=lambda: self._run_robot_tool("robot_orin_panel"),
-        ).pack(side="left", padx=(0, 8))
-        ttk.Button(
-            bench,
-            text="Open Windows live panel",
             command=self._open_live_robot_panel,
         ).pack(side="left", padx=(0, 8))
         ttk.Button(
@@ -226,7 +221,7 @@ class ProjectTabsMixin:
 
     def _open_live_robot_panel(self):
         self._run_robot_tool(
-            "motor_test", live=True, verified=tuple(AXES), feedback="estimated",
+            "motor_test", live=True, verified=tuple(MOTOR_AXES), feedback="estimated",
             manual_zero=True,
         )
 

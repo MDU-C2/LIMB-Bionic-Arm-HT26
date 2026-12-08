@@ -8,7 +8,7 @@
 
 #include "include/limb_utils.h"
 
-float deserialize_float(uint8_t* float_buf, FromEndian from_endian) {
+float deserialize_float(const uint8_t* float_buf, FromEndian from_endian) {
   // To extract the float from the byte buffer while avoiding strict aliasing
   // issues, we use memcpy. This assumes that float_buf is at least 4 bytes
   // long.

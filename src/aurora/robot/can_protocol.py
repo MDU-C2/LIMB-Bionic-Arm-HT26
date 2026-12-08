@@ -10,6 +10,24 @@ AXES = {
     "leftright": ("Shoulder left/right", 0x221, 0x121, 0x4A3),
     "upper": ("Upper arm rotation", 0x222, 0x122, 0x4A1),
 }
+SERVO_AXES = {
+    "wrist": ("Wrist", 0x260, 0x160, None),
+    "thumb": ("Thumb", 0x261, 0x162, None),
+    "index": ("Index finger", 0x262, 0x163, None),
+    "middle": ("Middle finger", 0x263, 0x164, None),
+    "ring": ("Ring finger", 0x264, 0x165, None),
+    "pinky": ("Little finger", 0x265, 0x166, None),
+}
+# The hand controller uses logical angles and publishes no servo positions.
+SERVO_LIMITS = {
+    "wrist": (140.0, 100.0),
+    "thumb": (30.0, 40.0),
+    "index": (85.0, 40.0),
+    "middle": (90.0, 40.0),
+    "ring": (50.0, 40.0),
+    "pinky": (90.0, 120.0),
+}
+MOTOR_AXES = {**AXES, **SERVO_AXES}
 MAX_ABS_TARGET_DEG = 10.0
 MAX_STEP_DEG = 5.0
 FEEDBACK_TIMEOUT = 1.5
@@ -18,6 +36,16 @@ JOG_STEP_DEG = 1.0
 JOG_SPEED_DPS = 1.0
 ARRIVAL_TOLERANCE_DEG = 0.1
 BENCH_PROTOCOL_VERSION = 2
+POSE_PROTOCOL_VERSION = 3
+
+
+def servo_payload(axis, target, speed):
+    maximum, speed_limit = SERVO_LIMITS[axis]
+    if not math.isfinite(target) or not 0 <= target <= maximum:
+        raise ValueError(f"{MOTOR_AXES[axis][0]} accepts 0° to {maximum:g}°.")
+    if not math.isfinite(speed) or not 0 < speed <= speed_limit:
+        raise ValueError(f"Servo speed must be greater than 0 and at most {speed_limit:g}°/s.")
+    return struct.pack("<ff", target, speed)
 
 
 def payload(target, speed):

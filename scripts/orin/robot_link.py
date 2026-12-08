@@ -21,12 +21,15 @@ from time import monotonic, sleep
 from can_protocol import (
     ARRIVAL_TOLERANCE_DEG,
     AXES,
-    BENCH_PROTOCOL_VERSION,
     FEEDBACK_TIMEOUT,
     MAX_STEP_DEG,
     MOTION_TIMEOUT,
+    MOTOR_AXES,
+    POSE_PROTOCOL_VERSION,
+    SERVO_AXES,
     BenchMotion,
     payload,
+    servo_payload,
 )
 from demo_sequence import (
     DEMO_AXES,
@@ -50,7 +53,7 @@ TEMPORARY_TX_ERRORS = {errno.EAGAIN, errno.EWOULDBLOCK, errno.ENOBUFS}
 
 def bind_feedback_socket(bus, interface, axes, extra_ids=()):
     """Receive only selected joint data frames and controller bus-off events."""
-    identifiers = [AXES[key][3] for key in axes]
+    identifiers = [AXES[key][3] for key in axes if key in AXES]
     filters = b"".join(
         struct.pack("=II", ident, STANDARD_DATA_MASK) for ident in (*identifiers, *extra_ids)
     )
@@ -88,6 +91,8 @@ class Bench:
         self.heartbeat = now
         self.feedback = {}
         self.active = {}
+        self.servo_deadlines = {}
+        self.pose_axes = set()
         self.reported_at = {}
 
     def receive(self, frame, now):
@@ -110,7 +115,7 @@ class Bench:
     def stop(self, key):
         for attempt in range(STOP_ATTEMPTS):
             try:
-                self.transmit(AXES[key][2], b"")
+                self.transmit(MOTOR_AXES[key][2], b"")
             except OSError as error:
                 if error.errno not in TEMPORARY_TX_ERRORS or attempt + 1 == STOP_ATTEMPTS:
                     raise
@@ -118,13 +123,48 @@ class Bench:
             else:
                 break
         self.active.pop(key, None)
+        self.servo_deadlines.pop(key, None)
 
     def stop_active(self):
-        for key in list(self.active):
+        for key in dict.fromkeys((*self.active, *self.servo_deadlines)):
             try:
                 self.stop(key)
             except OSError as error:
                 print(f"STOP transmission failed for {key}: {error}", file=sys.stderr, flush=True)
+
+    def prepare_move(self, data, now):
+        key = data.get("axis")
+        if not isinstance(key, str) or key not in self.axes:
+            raise ValueError("Axis is not included in this bench session")
+        if key in self.active or key in self.servo_deadlines:
+            raise ValueError("Stop the current test before sending another target")
+        target, speed = data.get("target"), data.get("speed")
+        if type(target) not in (int, float) or type(speed) not in (int, float):
+            raise ValueError("Target and speed must be numbers")
+        if now - self.heartbeat >= HEARTBEAT_TIMEOUT:
+            raise ValueError("The desktop connection has expired")
+        if key in SERVO_AXES:
+            if not any(
+                axis in AXES and now - stamp < FEEDBACK_TIMEOUT
+                for axis, (_, stamp) in self.feedback.items()
+            ):
+                raise ValueError("Wait for fresh arm feedback before moving a servo")
+            return key, servo_payload(key, target, speed), None
+        angle, stamp = self.feedback.get(key, (math.nan, -math.inf))
+        if now - stamp >= FEEDBACK_TIMEOUT or not math.isfinite(angle):
+            raise ValueError("Waiting for fresh joint feedback")
+        body = payload(target, speed)
+        if abs(target - angle) > MAX_STEP_DEG:
+            raise ValueError("Target is too far from the reported joint angle")
+        return key, body, BenchMotion(angle, target, now)
+
+    def submit_move(self, command, now):
+        key, body, motion = command
+        if motion is None:
+            self.servo_deadlines[key] = now + MOTION_TIMEOUT
+        else:
+            self.active[key] = motion
+        self.transmit(MOTOR_AXES[key][1], body)
 
     def command(self, data, now):
         if not isinstance(data, dict):
@@ -137,6 +177,30 @@ class Bench:
             return True
         if operation == "close":
             return False
+        if operation == "pose":
+            if self.pose_axes & (self.active.keys() | self.servo_deadlines.keys()):
+                raise ValueError("Wait for the current coordinated pose to finish")
+            self.pose_axes.clear()
+            targets = data.get("targets")
+            if not isinstance(targets, list) or not 1 <= len(targets) <= len(self.axes):
+                raise ValueError("Enter targets for one or more enabled axes")
+            commands = []
+            keys = set()
+            for target in targets:
+                if not isinstance(target, dict):
+                    raise ValueError("Invalid pose target")
+                command = self.prepare_move(target, now)
+                if command[0] in keys:
+                    raise ValueError("Each pose axis must appear once")
+                keys.add(command[0])
+                commands.append(command)
+            self.pose_axes.update(keys)
+            for command in commands:
+                self.submit_move(command, now)
+                # The hand board shares a small receive queue across all servos.
+                if command[0] in SERVO_AXES:
+                    sleep(0.002)
+            return True
         key = data.get("axis")
         if not isinstance(key, str) or key not in self.axes:
             raise ValueError("Axis is not included in this bench session")
@@ -146,21 +210,7 @@ class Bench:
             return True
         if operation != "move":
             raise ValueError("Unknown bench command")
-        if key in self.active:
-            raise ValueError("Stop the current test before sending another target")
-        angle, stamp = self.feedback.get(key, (math.nan, -math.inf))
-        if now - stamp >= FEEDBACK_TIMEOUT or not math.isfinite(angle):
-            raise ValueError("Waiting for fresh joint feedback")
-        target, speed = data.get("target"), data.get("speed")
-        if type(target) not in (int, float) or type(speed) not in (int, float):
-            raise ValueError("Target and speed must be numbers")
-        body = payload(target, speed)
-        if abs(target - angle) > MAX_STEP_DEG:
-            raise ValueError("Target is too far from the reported joint angle")
-        if now - self.heartbeat >= HEARTBEAT_TIMEOUT:
-            raise ValueError("The desktop connection has expired")
-        self.active[key] = BenchMotion(angle, target, now)
-        self.transmit(AXES[key][1], body)
+        self.submit_move(self.prepare_move(data, now), now)
         return True
 
     def tick(self, now):
@@ -172,8 +222,20 @@ class Bench:
             elif now - motion.started_at >= MOTION_TIMEOUT:
                 reason = motion.timeout_reason(angle)
             if reason:
+                stopped = [key] if key not in self.pose_axes else list(
+                    self.pose_axes & (self.active.keys() | self.servo_deadlines.keys())
+                )
+                for axis in stopped:
+                    self.stop(axis)
+                    self.emit("stopped", axis=axis, reason=reason)
+                break
+        fresh_arm = any(now - stamp < FEEDBACK_TIMEOUT for _, stamp in self.feedback.values())
+        for key, deadline in list(self.servo_deadlines.items()):
+            if not fresh_arm or now >= deadline:
                 self.stop(key)
+                reason = "Timed servo STOP submitted" if fresh_arm else "Servo stopped after feedback loss"
                 self.emit("stopped", axis=key, reason=reason)
+        self.pose_axes.intersection_update(self.active.keys() | self.servo_deadlines.keys())
         return now - self.heartbeat < HEARTBEAT_TIMEOUT
 
 
@@ -308,7 +370,8 @@ class DemoBench(Bench):
 def run_bench(interface, axes, *, demo=False):
     state, rate, modes, _, _ = link_status(interface)
     restricted_modes = modes & {"LOOPBACK", "LISTEN-ONLY"}
-    if state != "ERROR-ACTIVE" or rate != BITRATE or restricted_modes:
+    listen_states = {"ERROR-ACTIVE"} if demo else {"ERROR-ACTIVE", "ERROR-WARNING", "ERROR-PASSIVE"}
+    if state not in listen_states or rate != BITRATE or restricted_modes:
         mode = ", ".join(sorted(restricted_modes)) or "normal mode"
         raise RuntimeError(
             f"{interface} is {state} at {rate} bit/s ({mode}). "
@@ -328,7 +391,7 @@ def run_bench(interface, axes, *, demo=False):
         source = sys.stdin.fileno()
         pending = b""
         try:
-            emit("ready", version=DEMO_PROTOCOL if demo else BENCH_PROTOCOL_VERSION)
+            emit("ready", version=DEMO_PROTOCOL if demo else POSE_PROTOCOL_VERSION, can_state=state)
             while True:
                 inputs, _, _ = select.select([source, can], [], [], 0.1)
                 if not bench.tick(monotonic()):
@@ -350,11 +413,26 @@ def run_bench(interface, axes, *, demo=False):
                         raise ValueError("Desktop command is too long")
                     while b"\n" in pending:
                         line, pending = pending.split(b"\n", 1)
+                        command = None
                         try:
-                            if not bench.command(json.loads(line), monotonic()):
+                            command = json.loads(line)
+                            if not demo and isinstance(command, dict) and command.get("op") in {"move", "pose"}:
+                                current, current_rate, current_modes, _, _ = link_status(interface)
+                                if (current != "ERROR-ACTIVE" or current_rate != BITRATE
+                                        or current_modes & {"LOOPBACK", "LISTEN-ONLY"}):
+                                    raise ValueError(f"{interface} is {current}. Wait for ERROR-ACTIVE before moving.")
+                            if not bench.command(command, monotonic()):
                                 return
                         except (ValueError, OverflowError) as error:
-                            emit("error", message=str(error))
+                            if isinstance(command, dict) and command.get("op") in {"move", "pose"}:
+                                targets = command.get("targets", []) if command["op"] == "pose" else [command]
+                                attempted = [
+                                    item["axis"] for item in targets
+                                    if isinstance(item, dict) and isinstance(item.get("axis"), str)
+                                ] if isinstance(targets, list) else []
+                                emit("error", message=str(error), rejected=attempted)
+                            else:
+                                emit("error", message=str(error))
         finally:
             bench.stop_active()
 
@@ -441,7 +519,7 @@ def main(argv=None):
     parser.add_argument("action", choices=("status", "elbow", "feedback", "bench", "demo"))
     parser.add_argument("--interface", default="can0")
     parser.add_argument("--count", type=int, default=10)
-    parser.add_argument("--axes", nargs="+", choices=tuple(AXES), default=[])
+    parser.add_argument("--axes", nargs="+", choices=tuple(MOTOR_AXES), default=[])
     args = parser.parse_args(argv)
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,14}", args.interface):
         parser.error("Invalid Linux CAN interface name")
@@ -449,6 +527,8 @@ def main(argv=None):
         parser.error("Probe count must be between 1 and 100")
     if args.action == "bench" and not args.axes:
         parser.error("Choose at least one verified bench axis")
+    if args.action == "feedback" and set(args.axes) - AXES.keys():
+        parser.error("Servo axes do not publish angle feedback")
     if args.action in {"bench", "demo"}:
         for name in ("SIGTERM", "SIGHUP"):
             if hasattr(signal, name):

@@ -42,7 +42,7 @@ uint16_t moving_average16(uint16_t start_value, const uint16_t* values,
 // Returns a float deserialized from the buffer pointed to by float_buf.
 // The serialized float in float_buf is expected to have the endianness
 // declared by the provided from_endian argument.
-float deserialize_float(uint8_t* float_buf, FromEndian from_endian);
+float deserialize_float(const uint8_t* float_buf, FromEndian from_endian);
 
 #if !defined _BYTE_ORDER
 #error "_BYTE_ORDER isn't available, can't determine endianness"

@@ -19,9 +19,13 @@ from aurora.robot.can_protocol import (
     MAX_ABS_TARGET_DEG,
     MAX_STEP_DEG,
     MOTION_TIMEOUT,
+    MOTOR_AXES,
+    POSE_PROTOCOL_VERSION,
+    SERVO_AXES,
     BenchMotion,
     jog_target,
     payload,
+    servo_payload,
 )
 from aurora.robot.orin_connection import RemoteBench
 from aurora.robot.ssh_password import read_password
@@ -51,7 +55,7 @@ def main():
     p.add_argument("--channel", default="can0")
     p.add_argument("--host", default="")
     p.add_argument("--password-stdin", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--verified", nargs="+", choices=tuple(AXES), default=[])
+    p.add_argument("--verified", nargs="+", choices=tuple(MOTOR_AXES), default=[])
     p.add_argument("--feedback", choices=("measured", "estimated"), default="estimated")
     p.add_argument("--manual-zero", action="store_true", help="Use a manually chosen estimated zero")
     a = p.parse_args()
@@ -59,12 +63,14 @@ def main():
         p.error("Enter the Orin SSH host to use live mode from this computer.")
     if a.live and not a.verified:
         p.error("Live mode requires --verified with bench-validated axes.")
+    if a.live and set(a.verified) & SERVO_AXES.keys() and not a.host:
+        p.error("Use an Orin SSH host for timed servo control.")
     if a.manual_zero and (not a.live or a.feedback != "estimated"):
         p.error("--manual-zero requires estimated live feedback.")
     if a.password_stdin and not (a.live and a.host):
         p.error("A password requires a live connection to Orin.")
     root = tk.Tk()
-    root.title("LIMB - Manual CAN Motor Test")
+    root.title("AURORA | Motor controls")
     root.resizable(False, False)
     bus = None
     can = None
@@ -92,13 +98,12 @@ def main():
             messagebox.showerror("CAN unavailable", str(exc), parent=root)
             root.destroy()
             return
+    use_entered_targets = a.manual_zero or not a.live
     zero_offsets = {}
     pending_stops = set()
     header = ttk.Frame(root)
     header.grid(row=0, column=0, columnspan=6, sticky="ew", padx=8, pady=10)
-    title = "ENCODER-FREE CAN BENCH" if a.manual_zero else (
-        f"BENCH CAN - {a.feedback.upper()} FEEDBACK" if a.live else "DEMO - no CAN transmission"
-    )
+    title = "Live motor controls" if a.live else "Motor controls preview"
     ttk.Label(
         header,
         text=title,
@@ -117,7 +122,7 @@ def main():
             else "Use the jog buttons or enter absolute targets."
         )
     )
-    log = tk.Text(root, width=86, height=9, state="disabled")
+    log = tk.Text(root, width=86, height=5, state="disabled")
     readiness = tk.StringVar()
     active = {}
     local_motion = {}
@@ -127,6 +132,7 @@ def main():
     remote_reported_fault = False
     remote_problem = None
     closing = Event()
+    held_jogs = {}
     enable_ctrl_break_as_interrupt(stdin_stop=True, on_stop=closing.set)
 
     def write(s):
@@ -136,7 +142,7 @@ def main():
         log.configure(state="disabled")
 
     def send(key, data):
-        ident = AXES[key][1 if data else 2]
+        ident = MOTOR_AXES[key][1 if data else 2]
         if remote:
             if data:
                 target, speed = struct.unpack("<ff", data)
@@ -153,6 +159,7 @@ def main():
         requested = False
         failed = []
         for key in keys:
+            held_jogs.pop(key, None)
             if a.live and key not in a.verified:
                 continue
             if a.manual_zero and key not in zero_offsets and key not in active:
@@ -221,7 +228,7 @@ def main():
 
     def available_offsets():
         offsets = {}
-        for key in a.verified:
+        for key in (axis for axis in a.verified if axis in AXES):
             try:
                 offsets[key] = available_angle(key)
             except ValueError:
@@ -236,18 +243,29 @@ def main():
 
     def submit(commands):
         try:
+            grouped = remote and remote_version >= POSE_PROTOCOL_VERSION and len(commands) > 1
+            pose = []
             for key, data in commands:
-                target, _ = struct.unpack("<ff", data)
+                target, speed = struct.unpack("<ff", data)
                 if a.live:
                     now = time.monotonic()
-                    active[key] = now + MOTION_TIMEOUT
+                    active[key] = now + MOTION_TIMEOUT + (0.5 if remote else 0)
                     if bus is not None:
                         local_motion[key] = BenchMotion(fresh_angle(key), target, now)
-                send(key, data)
-                if a.manual_zero:
+                if grouped:
+                    pose.append({"axis": key, "target": target, "speed": speed})
+                else:
+                    send(key, data)
+                if use_entered_targets:
                     fields[key][2].set("")
                 if not a.live:
-                    show_angle(key, target)
+                    if key in AXES:
+                        show_angle(key, target)
+                    else:
+                        fields[key][1].set(f"{target:.2f} (preview)")
+            if grouped:
+                remote.send("pose", targets=pose)
+                write("Coordinated pose requested for " + ", ".join(MOTOR_AXES[key][0] for key, _ in commands))
         except Exception as exc:
             write(f"TX failed: {exc}")
             stop(list(active))
@@ -269,25 +287,45 @@ def main():
         try:
             command = jog_command(key, direction)
         except ValueError as exc:
+            held_jogs.pop(key, None)
             status.set(str(exc))
         else:
             submit([command])
         update_start_button()
 
-    for row, (key, (label, _, _, _)) in enumerate(AXES.items(), 2):
+    def begin_hold(key, direction, trigger):
+        if key in active:
+            return
+        held_jogs[key] = direction, trigger, time.monotonic() + 0.25
+        jog(key, direction)
+
+    def end_hold(trigger):
+        for key, (_, source, _) in list(held_jogs.items()):
+            if source == trigger:
+                del held_jogs[key]
+
+    def mouse_press(event, key, direction):
+        if not event.widget.instate(["disabled"]):
+            event.widget.focus_set()
+            begin_hold(key, direction, "mouse")
+        return "break"
+
+    for row, (key, (label, _, _, _)) in enumerate(MOTOR_AXES.items(), 2):
+        servo = key in SERVO_AXES
         enabled = not a.live or key in a.verified
         selected = tk.BooleanVar(value=a.live and a.verified == [key])
         current = tk.StringVar(
             value="Disabled" if not enabled else
+            "Timed servo" if servo else
             "Waiting for CAN" if a.manual_zero else "--" if a.live else "0.0 (demo)"
         )
-        target = tk.StringVar(value="" if a.live else "3.0")
-        speed = tk.StringVar(value="1.0")
+        target = tk.StringVar()
+        speed = tk.StringVar(value="25.0" if servo else "1.0")
         cb = (
             ttk.Label(root, text=label)
-            if a.manual_zero else ttk.Checkbutton(root, text=label, variable=selected)
+            if use_entered_targets else ttk.Checkbutton(root, text=label, variable=selected)
         )
-        cb.grid(row=row, column=0, sticky="w", padx=8, pady=5)
+        cb.grid(row=row, column=0, sticky="w", padx=8, pady=2)
         ttk.Label(root, textvariable=current).grid(row=row, column=1)
         entry_state = "normal" if enabled else "disabled"
         target_entry = tk.Entry(
@@ -313,11 +351,13 @@ def main():
         jog_row = ttk.Frame(root)
         jog_row.grid(row=row, column=4, padx=8)
         jog_buttons[key] = {}
-        for direction, symbol, shortcut in zip((-1, 1), ("−", "+"), JOG_KEYS[key], strict=True):
+        for direction, symbol, shortcut in zip((-1, 1), ("−", "+"), JOG_KEYS.get(key, ()), strict=False):
             button = ttk.Button(
                 jog_row, text=f"{symbol} ({shortcut.upper()})", width=9,
                 command=lambda k=key, d=direction: jog(k, d),
             )
+            button.bind("<ButtonPress-1>", lambda event, k=key, d=direction: mouse_press(event, k, d))
+            button.bind("<Leave>", lambda _: end_hold("mouse"))
             button.pack(side="left", padx=2)
             jog_buttons[key][direction] = button
         stop_button = ttk.Button(root, text="Stop", command=lambda k=key: stop([k]))
@@ -336,14 +376,25 @@ def main():
         fields[key] = selected, current, target, speed
 
     def absolute_command(key):
-        label = AXES[key][0]
+        label = MOTOR_AXES[key][0]
         if key in active:
             raise ValueError(f"{label} is moving. Wait for its target or press Stop.")
-        if a.live:
-            measured = live_angle(key)
         _, _, tgt, vel = fields[key]
         target = read_number(tgt.get(), f"a target in degrees for {label}")
         speed = read_number(vel.get(), f"a speed in degrees per second for {label}")
+        if key in SERVO_AXES:
+            if a.live:
+                if key not in a.verified:
+                    raise ValueError(f"{label} is not enabled for this session.")
+                if not remote_ready or remote_version < POSE_PROTOCOL_VERSION:
+                    raise ValueError(remote_problem or "Waiting for the Orin pose controller.")
+                if key in pending_stops:
+                    raise ValueError(f"Waiting for {label} STOP to be submitted on Orin.")
+                if not any(time.monotonic() - stamp < FEEDBACK_TIMEOUT for _, stamp in readings.values()):
+                    raise ValueError("Wait for fresh arm feedback before moving a servo.")
+            return key, servo_payload(key, target, speed)
+        if a.live:
+            measured = live_angle(key)
         offset = zero_offsets.get(key, 0)
         target += offset
         if a.manual_zero and abs(target) > MAX_ABS_TARGET_DEG:
@@ -363,12 +414,12 @@ def main():
             raise ValueError(remote_problem)
         selected = [
             key for key, (sel, _, target, _) in fields.items()
-            if (target.get().strip() if a.manual_zero else sel.get())
+            if (target.get().strip() if use_entered_targets else sel.get())
         ]
         if not selected:
             raise ValueError(
                 "Enter one or more targets to send together."
-                if a.manual_zero else "Tick motor rows to submit their targets together."
+                if use_entered_targets else "Tick motor rows to submit their targets together."
             )
         return [absolute_command(key) for key in selected]
 
@@ -435,26 +486,32 @@ def main():
             if kind == "ready":
                 remote_ready = True
                 remote_version = event.get("version", 0)
-                status.set(
-                    "Connected to Orin. Support the stationary arm and set its current pose as 0°."
-                    if a.manual_zero and remote_version >= BENCH_PROTOCOL_VERSION
-                    else "Connected to Orin."
-                    if remote_version >= BENCH_PROTOCOL_VERSION
-                    else "Connected. Update the offline Orin kit to enable jog controls."
-                )
+                can_state = event.get("can_state", "ERROR-ACTIVE")
+                if can_state != "ERROR-ACTIVE":
+                    status.set(f"CAN is {can_state}. Listening for feedback while CAN recovers.")
+                elif a.manual_zero and remote_version >= BENCH_PROTOCOL_VERSION:
+                    status.set("Support the stationary arm and set its current pose as 0°.")
+                else:
+                    status.set("Connected to Orin.")
             elif kind == "angle":
                 show_angle(event["axis"], event["angle"])
             elif kind == "reached":
                 complete(event["axis"], event["angle"])
             elif kind == "stopped":
                 active.pop(event["axis"], None)
+                held_jogs.pop(event["axis"], None)
                 pending_stops.discard(event["axis"])
                 status.set(f"{event['axis']}: {event['reason']}. Check that the joint stopped.")
             elif kind == "fault":
                 remote_reported_fault = True
                 raise OSError(event["message"])
             elif kind == "error":
-                stop(list(active))
+                if "rejected" in event:
+                    for key in event["rejected"]:
+                        active.pop(key, None)
+                        held_jogs.pop(key, None)
+                else:
+                    stop(list(active))
                 status.set(event["message"])
                 write(event["message"])
             else:
@@ -501,7 +558,7 @@ def main():
                 expired = [key for key, deadline in active.items() if now >= deadline]
                 if expired:
                     stop(expired)
-                    write("Timed out waiting for " + ", ".join(AXES[key][0] for key in expired))
+                    write("Timed out waiting for " + ", ".join(MOTOR_AXES[key][0] for key in expired))
             except Exception as exc:
                 write(f"RX error: {exc}")
                 if remote:
@@ -509,6 +566,7 @@ def main():
                     remote.shutdown()
                     remote_ready = False
                     zero_offsets.clear()
+                    held_jogs.clear()
                     pending_stops.clear()
                     active.clear()
                     for _, current, _, _ in fields.values():
@@ -525,6 +583,11 @@ def main():
                     root.after(100, check_close)
                     return
                 stop(list(active))
+        now = time.monotonic()
+        for key, (direction, trigger, next_at) in list(held_jogs.items()):
+            if key not in active and now >= next_at:
+                held_jogs[key] = direction, trigger, now + 0.25
+                jog(key, direction)
         update_start_button()
         root.after(100, poll)
 
@@ -532,26 +595,29 @@ def main():
         zero_button = ttk.Button(header, text="Set current pose as 0°", command=zero_pose)
         zero_button.pack(side="right", padx=(12, 0))
     start_button = ttk.Button(
-        root, text="SEND ENTERED TARGETS" if a.manual_zero else "START SELECTED", command=start
+        root, text="SEND ENTERED TARGETS" if use_entered_targets else "START SELECTED", command=start
     )
-    start_button.grid(row=6, column=0, columnspan=3, sticky="ew", padx=8, pady=8)
-    ttk.Button(root, text="STOP ALL", command=lambda: stop(a.verified if a.live else AXES)).grid(
-        row=6, column=3, columnspan=3, sticky="ew", padx=8, pady=8
+    controls_row = 2 + len(MOTOR_AXES)
+    start_button.grid(row=controls_row, column=0, columnspan=3, sticky="ew", padx=8, pady=8)
+    ttk.Button(root, text="STOP ALL", command=lambda: stop(a.verified if a.live else MOTOR_AXES)).grid(
+        row=controls_row, column=3, columnspan=3, sticky="ew", padx=8, pady=8
     )
-    ttk.Label(root, textvariable=status, wraplength=680).grid(row=7, column=0, columnspan=6, pady=6)
+    ttk.Label(root, textvariable=status, wraplength=680).grid(
+        row=controls_row + 1, column=0, columnspan=6, pady=6
+    )
     ttk.Label(root, textvariable=readiness, wraplength=600).grid(
-        row=8, column=0, columnspan=6, pady=(0, 6)
+        row=controls_row + 2, column=0, columnspan=6, pady=(0, 6)
     )
-    log.grid(row=10, column=0, columnspan=6, padx=8, pady=8)
+    log.grid(row=controls_row + 4, column=0, columnspan=6, padx=8, pady=8)
     ttk.Label(
-        root, text="Enter sends the current row. Tap jog keys outside the fields. Esc stops all."
-    ).grid(row=9, column=0, columnspan=6, pady=(0, 4))
+        root, text="Enter sends the current row. Hold to jog. Releasing finishes the current step. Esc stops all."
+    ).grid(row=controls_row + 3, column=0, columnspan=6, pady=(0, 4))
 
     pressed_keys = set()
 
     def on_key_press(event):
         if event.keysym == "Escape":
-            stop(a.verified if a.live else AXES)
+            stop(a.verified if a.live else MOTOR_AXES)
             return "break"
         if isinstance(event.widget, tk.Entry):
             return None
@@ -560,17 +626,24 @@ def main():
             if shortcut in shortcuts:
                 if shortcut not in pressed_keys:
                     pressed_keys.add(shortcut)
-                    jog(key, (-1, 1)[shortcuts.index(shortcut)])
+                    begin_hold(key, (-1, 1)[shortcuts.index(shortcut)], shortcut)
                 return "break"
         return None
 
     def on_key_release(event):
         key = event.keysym if len(event.keysym) > 1 else event.keysym.lower()
         pressed_keys.discard(key)
+        end_hold(key)
 
     root.bind("<KeyPress>", on_key_press)
     root.bind("<KeyRelease>", on_key_release)
-    root.bind("<FocusOut>", lambda _: pressed_keys.clear())
+    def clear_holds():
+        if root.focus_displayof() is None:
+            pressed_keys.clear()
+            held_jogs.clear()
+
+    root.bind("<ButtonRelease-1>", lambda _: end_hold("mouse"))
+    root.bind("<FocusOut>", lambda _: root.after_idle(clear_holds))
     for selected, _, target, speed in fields.values():
         for variable in (selected, target, speed):
             variable.trace_add("write", lambda *_: update_start_button())

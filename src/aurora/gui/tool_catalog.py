@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aurora.paths import RESOURCE_DIRECTORY
-from aurora.robot.can_protocol import AXES
+from aurora.robot.can_protocol import AXES, MOTOR_AXES
 
 
 @dataclass(frozen=True)
@@ -40,7 +40,7 @@ SOURCE = Setting("source", "Recording or trial", "--file", kind="recording")
 OUTPUT = Setting("output", "New output folder", "--output", kind="new_directory")
 ORIN_HOST_TOOLS = {
     "elbow_can", "robot_can_status", "robot_can_feedback", "robot_can_restart",
-    "robot_can_start", "robot_orin_install", "robot_orin_panel",
+    "robot_can_start", "robot_orin_install",
 }
 SECONDS = Setting("seconds", "Capture time (seconds)", "--seconds", 8, "float", minimum=0.1)
 MODE = Setting(
@@ -491,7 +491,7 @@ TOOLS = {
                 "--verified",
                 (),
                 "multi_optional",
-                tuple(AXES),
+                tuple(MOTOR_AXES),
             ),
             Setting(
                 "feedback",
@@ -553,18 +553,6 @@ TOOLS = {
         (),
         "Listen for shoulder and elbow angle reports for three seconds. The check sends no commands.",
         prefix=("feedback",),
-    ),
-    "robot_orin_panel": Tool(
-        "Open motor panel on Orin",
-        "aurora.robot.orin_connection",
-        (
-            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
-            Setting("channel", "CAN interface", "--interface", "can0"),
-        ),
-        (),
-        "Run the installed Christian motor panel on Orin’s desktop.",
-        prefix=("panel",),
-        hardware=True,
     ),
     "robot_can_start": Tool(
         "Start CAN",

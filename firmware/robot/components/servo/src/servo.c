@@ -119,7 +119,20 @@ esp_err_t servo_led_init_at_minimum(const servo_config_t* servos, size_t servos_
 
 /* Christian Mokhtar, Majd */
 esp_err_t servo_stop_motion(const servo_config_t* servo) {
+#if SOC_LEDC_SUPPORT_FADE_STOP
   return ledc_fade_stop(LEDC_LOW_SPEED_MODE, servo->ledc_channel);
+#else
+  (void)servo;
+  return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+static void cancel_servo_fade(const servo_config_t* servo) {
+#if SOC_LEDC_SUPPORT_FADE_STOP
+  ESP_ERROR_CHECK_WITHOUT_ABORT(servo_stop_motion(servo));
+#else
+  (void)servo;
+#endif
 }
 
 void servo_move_to_angle_with_speed(const servo_config_t* servo, float angle,
@@ -154,7 +167,7 @@ void servo_move_to_angle_with_speed(const servo_config_t* servo, float angle,
 
   // Since we're starting a new fade, we stop the previous fade in case it's
   // not done yet.
-  ESP_ERROR_CHECK_WITHOUT_ABORT(ledc_fade_stop(LEDC_LOW_SPEED_MODE, channel));
+  cancel_servo_fade(servo);
   ESP_ERROR_CHECK_WITHOUT_ABORT(ledc_set_fade_time_and_start(
       LEDC_LOW_SPEED_MODE, channel, duty, time_to_move_ms, LEDC_FADE_NO_WAIT));
   ESP_LOGI(TAG, "%s -> %f° (%u us)", servo->name, angle, us);
@@ -165,8 +178,7 @@ void servo_fade_to_angle(const servo_config_t* servo, float angle,
   const uint16_t us = angle_to_pulse_width(servo, angle);
   const uint32_t duty = us_to_duty(us);
 
-  ESP_ERROR_CHECK_WITHOUT_ABORT(
-      ledc_fade_stop(LEDC_LOW_SPEED_MODE, servo->ledc_channel));
+  cancel_servo_fade(servo);
   ESP_ERROR_CHECK_WITHOUT_ABORT(
       ledc_set_fade_time_and_start(LEDC_LOW_SPEED_MODE, servo->ledc_channel,
                                    duty, fade_ms, LEDC_FADE_NO_WAIT));
@@ -427,7 +439,6 @@ void start_calibration_mode(void) {
   int selected_finger = 0;
   int temp_min_angle = 0;
   int temp_max_angle = 180;
-  int current_angle = 90;
 
   encoder_value = selected_finger;  // Start at first finger
 

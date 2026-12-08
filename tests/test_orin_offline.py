@@ -1,10 +1,12 @@
 """Verify the offline kit and bench limits without opening a CAN socket."""
 
 import ast
+import base64
 import hashlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -22,6 +24,7 @@ from aurora.robot.orin_connection import (
     CAN_RESTART_SCRIPT,
     CAN_START_SCRIPT,
     ORIN_INSTALL_SCRIPT,
+    ORIN_POSE_SCRIPT,
     orin_command,
 )
 from aurora.robot.serial_monitor import main as serial_monitor
@@ -88,11 +91,12 @@ class OrinOfflineTests(unittest.TestCase):
             self.assertNotIn(b"\r\n", (kit / "agx_setup_can.sh").read_bytes())
             self.assertEqual((kit / "keep.txt").read_text(encoding="utf-8"), "keep")
 
-    def test_live_panel_offers_all_four_axes(self):
+    def test_live_panel_offers_arm_wrist_and_fingers(self):
         panel = SimpleNamespace(_run_robot_tool=Mock())
         ProjectTabsMixin._open_live_robot_panel(panel)
         self.assertEqual(
-            panel._run_robot_tool.call_args.kwargs["verified"], ("elbow", "updown", "leftright", "upper")
+            panel._run_robot_tool.call_args.kwargs["verified"],
+            ("elbow", "updown", "leftright", "upper", "wrist", "thumb", "index", "middle", "ring", "pinky"),
         )
 
     def test_jog_clamps_to_the_existing_bench_range(self):
@@ -202,6 +206,16 @@ class OrinOfflineTests(unittest.TestCase):
         with patch("aurora.robot.orin_connection.shutil.which", return_value="ssh"):
             command = orin_command("robot@orin", "bench", "can0", axes=axes)
         self.assertEqual(command[command.index("--axes") + 1 :], axes)
+
+    def test_live_arm_and_hand_use_the_current_helper_over_ssh(self):
+        axes = ("updown", "wrist", "thumb")
+        with patch("aurora.robot.orin_connection.shutil.which", return_value="ssh"):
+            command = orin_command("robot@orin", "bench", "can0", axes=axes)
+        script, kit = command[-9:-7]
+        self.assertEqual(shlex.split(script), [ORIN_POSE_SCRIPT])
+        self.assertEqual(base64.b64decode(kit), bundle_bytes())
+        self.assertEqual(command[-7:], ["bench", "--interface", "can0", "--axes", *axes])
+        ast.parse(ORIN_POSE_SCRIPT, feature_version=(3, 8))
 
     def test_export_is_standalone_and_stops_when_desktop_goes_away(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -343,6 +357,29 @@ with patch("robot_link.sleep"):
     bench.stop_active()
 assert [call.args for call in bench.transmit.call_args_list] == [(0x140, b""), (0x140, b"")]
 assert not bench.active
+
+commands.clear()
+bench = Bench(["updown", "wrist"], lambda ident, data: commands.append((ident, data)),
+              lambda event, **fields: events.append(event), now=1)
+bench.receive(FRAME.pack(0x4A2, 4, struct.pack("<f", 0)), 1)
+pose = {"op": "pose", "targets": [
+    {"axis": "updown", "target": 1, "speed": 1},
+    {"axis": "wrist", "target": 141, "speed": 30},
+]}
+try:
+    bench.command(pose, 1)
+except ValueError:
+    pass
+else:
+    raise AssertionError("Invalid coordinated target was accepted")
+assert not commands
+pose["targets"][1]["target"] = 20
+with patch("robot_link.sleep"):
+    assert bench.command(pose, 1)
+assert commands == [(0x220, struct.pack("<ff", 1, 1)), (0x260, struct.pack("<ff", 20, 30))]
+assert bench.command({"op": "heartbeat"}, 2.4)
+assert bench.tick(2.6)
+assert (0x120, b"") in commands and (0x160, b"") in commands
 
 targets = {"updown": -10, "upper": 3, "elbow": 5, "wrist": 3}
 sequence = list(build_sequence(targets))

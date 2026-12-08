@@ -2,6 +2,7 @@
 """Connect the desktop CAN controls to the offline kit on Orin."""
 
 import argparse
+import base64
 import contextlib
 import hashlib
 import json
@@ -16,7 +17,7 @@ from threading import Thread
 
 from aurora.paths import RESOURCE_DIRECTORY
 from aurora.recording.common import enable_ctrl_break_as_interrupt
-from aurora.robot.can_protocol import AXES
+from aurora.robot.can_protocol import AXES, MOTOR_AXES, SERVO_AXES
 from aurora.robot.orin_bundle import bundle_bytes
 from aurora.robot.ssh_password import PasswordPrompt, read_password
 
@@ -159,57 +160,37 @@ print("Installed and verified the offline Orin kit in " + str(target), flush=Tru
 """
 
 
-ORIN_MOTOR_PANEL_SCRIPT = r"""
+ORIN_POSE_SCRIPT = r"""
+import base64
 import fcntl
-import os
+import io
 import runpy
 import sys
-import tkinter as tk
+import tempfile
 from pathlib import Path
-
-panel = Path.home() / "aurora-christian-demo" / "motor_control.py"
-if not panel.is_file():
-    sys.exit("Missing Orin panel: " + str(panel))
-os.environ.setdefault("DISPLAY", ":0")
-authority = Path("/run/user") / str(os.getuid()) / "gdm/Xauthority"
-if authority.is_file():
-    os.environ.setdefault("XAUTHORITY", str(authority))
-
-make_root = tk.Tk
-
-def monitored_root(*args, **kwargs):
-    root = make_root(*args, **kwargs)
-
-    def close_on_disconnect(source, _mask):
-        root.deletefilehandler(source)
-        handler = root.protocol("WM_DELETE_WINDOW")
-        if handler:
-            root.tk.call(handler)
-        else:
-            root.destroy()
-
-    root.createfilehandler(sys.stdin, tk.READABLE, close_on_disconnect)
-    return root
+from zipfile import ZipFile
 
 with (Path.home() / ".aurora-motor-panel.lock").open("a") as lock:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        sys.exit("The Orin motor panel is already open.")
-    for process in Path("/proc").glob("[0-9]*/cmdline"):
+        sys.exit("Close the existing motor session before opening another.")
+    for command in Path("/proc").glob("[0-9]*/cmdline"):
         try:
-            arguments = process.read_bytes().split(bytes(1))
+            arguments = command.read_bytes().split(b"\0")
         except OSError:
             continue
         if b"--live" in arguments and any(
             item.rsplit(b"/", 1)[-1] == b"motor_control.py" for item in arguments
         ):
             sys.exit("Close the existing live motor panel on Orin first.")
-    tk.Tk = monitored_root
-    print("Opening the motor panel on Orin's desktop.", flush=True)
-    sys.argv = [str(panel), "--live", "--channel", sys.argv[1],
-                "--verified", "updown", "upper", "elbow", "wrist", "hand"]
-    runpy.run_path(str(panel), run_name="__main__")
+    with tempfile.TemporaryDirectory(prefix="aurora-pose-") as directory:
+        with ZipFile(io.BytesIO(base64.b64decode(sys.argv[1]))) as kit:
+            kit.extractall(directory)
+        script = str(Path(directory) / "robot_link.py")
+        sys.argv = [script, *sys.argv[2:]]
+        sys.path.insert(0, directory)
+        runpy.run_path(script, run_name="__main__")
 """
 
 
@@ -228,11 +209,12 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
         raise ValueError("Enter a valid CAN interface, for example can0.")
     if (
         action
-        not in {"status", "feedback", "elbow", "bench", "demo", "restart", "start", "install", "panel"}
+        not in {"status", "feedback", "elbow", "bench", "demo", "restart", "start", "install"}
         or not 1 <= count <= 100
     ):
         raise ValueError("Invalid Orin action or probe count.")
-    if (action == "bench" and not axes) or set(axes) - AXES.keys():
+    valid_axes = MOTOR_AXES if action == "bench" else AXES
+    if (action == "bench" and not axes) or set(axes) - valid_axes.keys():
         raise ValueError("Choose verified bench axes.")
     ssh = shutil.which("ssh")
     if not ssh:
@@ -287,10 +269,11 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
             raise ValueError("Invalid offline kit checksum.")
         command.extend([host, "python3", "-c", shlex.quote(ORIN_INSTALL_SCRIPT), digest])
         return command
-    if action == "panel":
+    if action == "bench" and set(axes) & SERVO_AXES.keys():
+        kit = base64.b64encode(bundle_bytes()).decode("ascii")
         command.extend([
-            host, '"$HOME/LIMB-HT25/src/.venv/bin/python"', "-u", "-c",
-            shlex.quote(ORIN_MOTOR_PANEL_SCRIPT), interface,
+            host, "python3", "-c", shlex.quote(ORIN_POSE_SCRIPT), kit,
+            "bench", "--interface", interface, "--axes", *axes,
         ])
         return command
     command.extend(
@@ -398,7 +381,7 @@ class RemoteBench:
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("status", "feedback", "elbow", "restart", "start", "install", "panel")
+        "action", choices=("status", "feedback", "elbow", "restart", "start", "install")
     )
     parser.add_argument("--host", default="")
     parser.add_argument("--interface", default="can0")
@@ -407,7 +390,7 @@ def main(argv=None):
     parser.add_argument("--password-stdin", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if (
-        args.password_stdin or args.action in {"feedback", "restart", "start", "install", "panel"}
+        args.password_stdin or args.action in {"feedback", "restart", "start", "install"}
     ) and not args.host:
         parser.error("Choose an Orin SSH host.")
     process = None
@@ -449,7 +432,7 @@ def main(argv=None):
         process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE
-            if remote_input is not None or args.action == "panel"
+            if remote_input is not None
             else subprocess.DEVNULL,
             env=prompt.open() if prompt else None,
             **(
@@ -478,24 +461,11 @@ def main(argv=None):
         if remote_input is not None:
             process.communicate(remote_input)
             return process.returncode
-        if args.action == "panel":
-            while process.poll() is None:
-                time.sleep(0.1)
-            return process.returncode
         return process.wait()
     except KeyboardInterrupt:
         if process is not None:
-            if args.action == "panel":
-                process.stdin.close()
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    print("Close the motor panel on Orin and verify STOP at the arm.", flush=True)
-                    process.terminate()
-                    process.wait()
-            else:
-                process.terminate()
-                process.wait()
+            process.terminate()
+            process.wait()
         return 130
     except (OSError, ValueError) as error:
         print(f"Orin connection: {error}", file=sys.stderr, flush=True)

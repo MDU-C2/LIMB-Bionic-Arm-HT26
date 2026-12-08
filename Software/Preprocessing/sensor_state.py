@@ -17,6 +17,7 @@ class EMGState:
     calibrated: bool = False
     # Present when the input CSV preserves an earlier host-clock mapping.
     original_timestamp_ns: int | None = None
+    input_timestamp_ns: int | None = None
 
 # IMU State
 @dataclass

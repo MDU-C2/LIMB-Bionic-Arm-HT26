@@ -10,12 +10,27 @@ import unittest
 from filters import EMGProcessor, IMUProcessor
 from main import _first_window, process_emg, save_event_streams
 from reconstruct_timestamps import (
-    ble_timestamp_diagnostics, common_sample_window_ns, describe_timestamps, fusion_duration_ns,
+    align_complete_emg, ble_timestamp_diagnostics, common_sample_window_ns, describe_timestamps, fusion_duration_ns,
     get_trial_start, plot_samples,
 )
 from sensor_state import CameraState, EMGState, HandPoseState, IMUState
 from vision import VisionConfig, VisionProcessor, elbow_flexion_deg
 from validate_preprocessing import diagnose_pose, load_records, read_hardware_test
+
+
+class EMGTrialAlignmentTests(unittest.TestCase):
+    def test_complete_capture_anchors_both_edges_and_keeps_relative_spacing(self):
+        origin, duration = 10_000_000_000, 8_000_000_000
+        stamps = [8_500_000_000, 10_500_000_000, 16_500_000_000]
+        rows = [
+            {"synced_host_monotonic_ns": stamp, "host_monotonic_ns": receipt}
+            for stamp, receipt in zip(stamps, (origin, origin + duration // 4, origin + duration))
+        ]
+        self.assertIsNone(align_complete_emg(rows[:2], origin, duration))
+        self.assertIsNotNone(align_complete_emg(rows, origin, duration))
+        self.assertEqual([row["input_timestamp_ns"] for row in rows], stamps)
+        self.assertEqual([row["synced_host_monotonic_ns"] for row in rows],
+                         [origin, origin + duration // 4, origin + duration])
 
 
 def recording(z_values, *, times=None, side="left"):

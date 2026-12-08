@@ -109,11 +109,14 @@ recorded sample when stop metadata is absent. `summary.json` under
 The export retains each device's native cadence and contains no samples where
 data were absent. Fuse or interpolate only within intervals you judge usable.
 
-The shared time axis uses the capture's existing clock mapping. The value
-`physical_sync_verified: false` means the relative sensor timing lacks an
-independently verified reference. A large timestamp offset therefore remains
-visible in source coverage and reception-time diagnostics. The complete event
-log and CSVs remain available for investigating the original timestamps.
+Complete EMG captures with a known trial window are mapped to that window when
+their receipt times cover both edges and their sample duration agrees with the
+window. The same affine mapping is used in the processed CSV and fusion export,
+keeping relative sample spacing and recording the input timestamp per sample.
+`summary.json` records the mapping under `timing.emg.trial_window_alignment`.
+Partial or restarted captures retain their existing sample timestamps. The
+value `physical_sync_verified: false` means the relative sensor timing lacks
+an independently verified reference.
 
 ### Important settings and code changes
 - `main.py`: input/output paths, preview menu and temporary calibration window (`PREVIEW_CALIBRATION_S = 0.5`).

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from filters import EMGConfig, EMGProcessor, IMUConfig, IMUProcessor
 from reconstruct_timestamps import (
-    ble_timestamp_diagnostics, common_sample_window_ns, describe_timestamps, fusion_duration_ns, get_trial_start,
+    align_complete_emg, ble_timestamp_diagnostics, common_sample_window_ns, describe_timestamps, fusion_duration_ns, get_trial_start,
     plot_samples, relative_seconds,
 )
 from vision import VisionConfig, VisionProcessor, index_camera_frames
@@ -25,7 +25,7 @@ try:
 except ImportError:
     plt = None
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 RECORDINGS_DIR = PROJECT_ROOT / "outputs" / "recordings"
 PROCESSED_DIR = PROJECT_ROOT / "outputs" / "processed"
 
@@ -114,6 +114,7 @@ def process_emg(rows: list[dict], config: EMGConfig | None = None):
         original_stamp = row.get("original_synced_host_monotonic_ns")
         if original_stamp:
             state.original_timestamp_ns = int(original_stamp)
+        state.input_timestamp_ns = row.get("input_timestamp_ns")
         states.append(state)
     return states
 
@@ -162,6 +163,10 @@ def process_trial(trial: Path, save: bool = False, *, vision_config: VisionConfi
     trial_start_ns = get_trial_start(trial)
     emg_rows = load_csv(ble / "emg.csv")
     imu_rows = load_csv(ble / "imu.csv")
+    duration_ns, duration_source = fusion_duration_ns(trial, trial_start_ns, trial_start_ns)
+    emg_alignment = None
+    if duration_source != "last_recorded_sample":
+        emg_alignment = align_complete_emg(emg_rows, trial_start_ns, duration_ns)
     for row in emg_rows + imu_rows:
         row["aligned_time_s"] = relative_seconds(int(row["synced_host_monotonic_ns"]), trial_start_ns)
     emg_states = process_emg(emg_rows)
@@ -176,6 +181,7 @@ def process_trial(trial: Path, save: bool = False, *, vision_config: VisionConfi
     ))
     timing = {"emg": ble_timestamp_diagnostics(emg_rows, trial_start_ns, EMGConfig().max_sample_gap),
               "camera": camera_diagnostics}
+    timing["emg"]["trial_window_alignment"] = emg_alignment
     for sid, rows in imu_raw.items():
         timing[f"imu_sensor_{sid}"] = ble_timestamp_diagnostics(
             rows, trial_start_ns, IMUConfig().max_sample_gap,

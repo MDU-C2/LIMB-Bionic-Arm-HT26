@@ -78,7 +78,7 @@ def resolve_processed_root(processed_root: str | Path | None = None) -> Path:
             raise ValueError(f"{PROCESSED_ROOT_ENV} must be an absolute path")
         return path.resolve()
     for parent in Path(__file__).resolve().parents:
-        if (parent / "Preprocessing" / "main.py").is_file():
+        if (parent / "Software" / "Preprocessing" / "main.py").is_file():
             return parent / "outputs" / "processed"
     raise FileNotFoundError(
         f"AURORA project root unavailable. Set {PROCESSED_ROOT_ENV} or pass --processed-root."

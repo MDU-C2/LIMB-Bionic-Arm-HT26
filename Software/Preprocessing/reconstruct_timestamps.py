@@ -94,6 +94,38 @@ def fusion_duration_ns(trial: Path, origin_ns: int, last_sample_ns: int) -> tupl
     return max(0, last_sample_ns - origin_ns), "last_recorded_sample"
 
 
+def align_complete_emg(rows, origin_ns, duration_ns):
+    """Anchor a complete EMG capture to the trial window, preserving sample spacing."""
+    if len(rows) < 2 or duration_ns <= 0 or any(not row.get("host_monotonic_ns") for row in rows):
+        return None
+    if len({row.get("connection_generation") for row in rows}) > 1:
+        return None
+    stamps = [int(row["synced_host_monotonic_ns"]) for row in rows]
+    receipts = [int(row["host_monotonic_ns"]) for row in rows]
+    start, end = min(stamps), max(stamps)
+    window_end = origin_ns + duration_ns
+    # Allow packet timing at the edges without stretching a partial capture.
+    edge_tolerance_ns = min(100_000_000, duration_ns // 20)
+    if (
+        abs(min(receipts) - origin_ns) > edge_tolerance_ns
+        or abs(max(receipts) - window_end) > edge_tolerance_ns
+        or abs((end - start) - duration_ns) > 2 * edge_tolerance_ns
+        or end == start
+    ):
+        return None
+    for row, stamp in zip(rows, stamps):
+        row["input_timestamp_ns"] = stamp
+        row["synced_host_monotonic_ns"] = origin_ns + round((stamp - start) * duration_ns / (end - start))
+    return {
+        "method": "complete_capture_window",
+        "input_start_ns": start,
+        "input_end_ns": end,
+        "output_start_ns": origin_ns,
+        "output_end_ns": window_end,
+        "scale": duration_ns / (end - start),
+    }
+
+
 def describe_timestamps(timestamps, origin, max_gap_s):
     """Report input-order errors and the coverage of the increasing subsequence."""
     accepted = []

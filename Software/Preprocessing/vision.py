@@ -215,14 +215,12 @@ class VisionProcessor:
                  and visible >= self.config.minimum_visibility)
         return point, valid
 
-    def update(self, pose: dict, observation: dict) -> CameraState:
-        """`pose` is one entry in data; `observation` the matching entry.
-
-        Both must refer to the same camera frame.
-        """
+    def update(self, pose: dict | None, observation: dict) -> CameraState:
+        """Process an observation with its same-frame 3D pose when available."""
         timestamp_ns = int(observation["host_monotonic_ns"])
-        if int(pose["host_monotonic_ns"]) != timestamp_ns:
+        if pose is not None and int(pose["host_monotonic_ns"]) != timestamp_ns:
             raise ValueError("Pose and observation timestamps do not match")
+        pose = pose or {}
 
         if self.previous_timestamp_ns is not None:
             dt = (timestamp_ns - self.previous_timestamp_ns) * 1e-9
@@ -372,7 +370,7 @@ class VisionProcessor:
 
     
     def process_recording(self, recording: dict) -> list[CameraState]:
-        """Match pose and observations using camera timestamps."""
+        """Process timestamped observations, matching 3D poses when available."""
 
         poses = recording.get("data", [])
         observations = recording.get("observations", [])
@@ -401,12 +399,12 @@ class VisionProcessor:
             self.calibrate_shoulder(calibration)
             self.recording_stats["shoulder_calibration_observations"] = len(calibration)
 
-        states = [self.update(pose_by_time[t], obs_by_time[t]) for t in matched]
+        states = [self.update(pose_by_time.get(t), obs_by_time[t]) for t in sorted(obs_by_time)]
 
         print(
             f"Vision: {len(poses)} pose frames, "
             f"{len(observations)} observations, "
-            f"{len(states)} matched, "
+            f"{len(matched)} matched, "
             f"{self.recording_stats['unmatched_pose']} unmatched pose frames"
         )
 

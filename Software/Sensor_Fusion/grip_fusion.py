@@ -155,7 +155,7 @@ class LabelledTrial:
     intervals: tuple[GripInterval, ...]
 
 
-def load_manifest(path: Path):
+def load_manifest(path: Path, *, allow_empty_intervals: bool = False):
     document = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(document, dict) or document.get("time_reference") != "trial_start":
         raise ValueError("Grip manifest must use time_reference 'trial_start'.")
@@ -183,7 +183,7 @@ def load_manifest(path: Path):
                 raise ValueError(f"{entry['trial']}: invalid or overlapping grip interval {item}.")
             intervals.append(GripInterval(start, end, phase))
             previous_end = end
-        if not intervals:
+        if not intervals and not allow_empty_intervals:
             raise ValueError(f"{entry['trial']}: no reviewed grip intervals.")
         trials.append(LabelledTrial(entry["subject"], entry["trial"], split, tuple(intervals)))
     return trials
@@ -193,7 +193,7 @@ def _manifest_intervals(args, recording):
     if args.manifest is None:
         return ()
     trial_folder = recording.events_path.parent.name
-    for entry in load_manifest(args.manifest):
+    for entry in load_manifest(args.manifest, allow_empty_intervals=True):
         if entry.subject != args.subject:
             continue
         if entry.trial != trial_folder and not trial_folder.startswith(entry.trial + "_"):

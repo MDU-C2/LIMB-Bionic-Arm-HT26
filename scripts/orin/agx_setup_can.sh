@@ -11,8 +11,9 @@ script_name="$0"
 usage() {
   echo "This script configures the CAN interfaces on the Jetson AGX Orin."
   echo ""
-  echo "Usage: $script_name [can0|loopback|--help|-h]"
+  echo "Usage: $script_name [can0 [reload]|loopback|--help|-h]"
   echo "  can0     Configure only CAN0 in normal mode for a two-node test."
+  echo "  reload   Bring CAN0 and CAN1 down, reload mttcan, then configure CAN0."
   echo ""
   echo "  loopback"
   echo "    If loopback is specified, the virtual interface will be set up as a loopback"
@@ -26,9 +27,15 @@ usage() {
 
 arg="${1:-}"
 
-if [ "$arg" = "--help" ] || [ "$arg" = "-h" ] || [ "$#" -gt 1 ]; then
+reload="${2:-}"
+if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then
   usage
   exit 0
+fi
+
+if [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && { [ "$arg" != can0 ] || [ "$reload" != reload ]; }; }; then
+  usage >&2
+  exit 2
 fi
 
 case "$arg" in
@@ -62,8 +69,17 @@ if [ "$arg" != can0 ]; then
   check_controller c320000
 fi
 
+# Log each setup command in the caller's terminal, including Activity over SSH.
+set -x
 modprobe can
 modprobe can_raw
+if [ "$reload" = reload ]; then
+  ip link set can0 down
+  if ip link show dev can1 >/dev/null 2>&1; then
+    ip link set can1 down
+  fi
+  modprobe -r mttcan
+fi
 modprobe mttcan
 
 for interface in $interfaces; do
@@ -89,7 +105,8 @@ for interface in $interfaces; do
   fi
   ip link set "$interface" up
 done
-echo "CAN setup completed."
+set +x
+echo "CAN interface configured. Checking controller state."
 
 #if [ "$arg" = "loopback" ]; then
 #  # This will set up a loopback on the CAN interface so we can receive what we send on the same interface.

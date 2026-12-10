@@ -8,11 +8,16 @@ import sys
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
 from aurora.gui.project_support import console_python, has_python_dependencies, project_path
-from aurora.gui.project_tabs import ROBOT_MONITOR_KEY
+from aurora.gui.project_tabs import (
+    CAN_MAINTENANCE_TOOLS,
+    ROBOT_MONITOR_COMPATIBLE_TOOLS,
+    ROBOT_MONITOR_KEY,
+)
 from aurora.gui.tool_catalog import ORIN_HOST_TOOLS, TOOLS, arguments_for
 from aurora.paths import REPOSITORY_ROOT, RESOURCE_DIRECTORY
 from aurora.recording.common import STOP_COMMAND
@@ -46,10 +51,11 @@ class WorkflowTools:
         self.gui = gui
         self.dialogs = {}
         self.context_widgets = []
+        self.can_maintenance_pending = False
         self.last_output = gui.session.last_output
         self.action_status = tk.StringVar(
             gui,
-            value="Choose an action. Progress and errors appear in Activity; Stop active program cancels it.",
+            value="Choose an action. Follow progress and errors in Activity.",
         )
 
     def build_connections(self, page):
@@ -852,11 +858,67 @@ class WorkflowTools:
         if selected:
             variable.set(selected)
 
+    def can_maintenance_active(self, active):
+        return self.can_maintenance_pending or any(
+            process.key.removeprefix("tool:") in CAN_MAINTENANCE_TOOLS for process in active
+        )
+
+    def _after_releasing_can(self, title, writers, start):
+        gui = self.gui
+        self.can_maintenance_pending = True
+        token = uuid4().hex
+        panels = [process for process in writers if process.key == "tool:motor_test" and not process.stopping]
+        other_writers = [process for process in writers if process not in panels]
+        pause = json.dumps({"command": "pause-can", "token": token}) + "\n"
+        resume = json.dumps({"command": "resume-can", "token": token}) + "\n"
+        for panel in panels:
+            gui._send_process_input(panel.key, pause)
+        if other_writers:
+            gui._stop_processes(other_writers)
+        deadline = monotonic() + 6.0
+        gui._append_log(f"[{title}] Waiting for active CAN controls to release the bus.\n")
+
+        def resume_panels():
+            for panel in panels:
+                if gui.processes.get(panel.key) is panel:
+                    gui._send_process_input(panel.key, resume)
+
+        def finish():
+            if gui._closing_processes:
+                self.can_maintenance_pending = False
+                return
+            released = all(
+                panel.process.poll() is not None or panel.can_pause_token == token for panel in panels
+            ) and all(process.process.poll() is not None for process in other_writers)
+            if released:
+                self.can_maintenance_pending = False
+                if not start(on_exit=resume_panels if panels else None):
+                    resume_panels()
+            elif monotonic() >= deadline:
+                self.can_maintenance_pending = False
+                resume_panels()
+                gui._append_log(f"[{title}] CAN controls did not release the bus. CAN setup did not run.\n")
+                messagebox.showerror(title, "The CAN controls did not release the bus. CAN setup did not run.",
+                                     parent=gui.window)
+            else:
+                gui.after(100, finish)
+
+        gui.after(100, finish)
+        return True
+
     def launch(self, key, values, dialog=None):
         gui, tool = self.gui, TOOLS[key]
         initial_input = None
+        maintenance = key in CAN_MAINTENANCE_TOOLS
+        can_writer = key == "elbow_can" or (key in {"motor_test", "robot_demo"} and bool(values.get("live")))
+        passive_can = key in {"robot_can_status", "robot_can_feedback"}
+        active = gui._active_processes()
+        if (maintenance or can_writer or passive_can) and self.can_maintenance_active(active):
+            messagebox.showinfo("CAN setup in progress", "Wait for CAN setup to finish.",
+                                parent=dialog or gui.window)
+            return False
         try:
-            if gui._active_processes("recording"):
+            if not (maintenance or passive_can) and gui._active_processes("recording"):
                 if key not in {"plot", "process_emg", "bundle"} or not gui._idle_cup_session():
                     raise ValueError(
                         "Wait for the trial to save before review/export. Finish subject before hardware, training or specialist tools."
@@ -896,56 +958,87 @@ class WorkflowTools:
         except (OSError, ValueError, KeyError) as error:
             messagebox.showerror("Check action settings", str(error), parent=dialog or gui.window)
             return False
-        if key in {"robot_can_start", "robot_can_restart"} and not messagebox.askyesno(
-            tool.title,
-            f"{tool.title} interrupts CAN on Orin ({values['channel']}).\n\n"
-            "Close the live motor panel and disconnect the motor drivers' power. "
-            "Keep Orin, the ESP32s and CAN transceivers powered.\n\n"
-            "Continue?",
-            parent=dialog or gui.window,
-        ):
-            return False
+        writers = [process for process in active if process.can_writer] if maintenance else []
+        if maintenance:
+            stop_note = (
+                "AURORA pauses the motor panel and ends any active CAN test before setup.\n"
+                if writers else ""
+            )
+            self.can_maintenance_pending = True
+            try:
+                confirmed = messagebox.askyesno(
+                    tool.title,
+                    f"{tool.title} interrupts CAN on Orin ({values['channel']}).\n\n"
+                    f"{stop_note}Disconnect the motor drivers' power. "
+                    "Keep Orin, the ESP32s and CAN transceivers powered.\n\n"
+                    "Continue?",
+                    parent=dialog or gui.window,
+                )
+            finally:
+                self.can_maintenance_pending = False
+            if not confirmed:
+                return False
+            writers = [process for process in gui._active_processes() if process.can_writer]
         kind = (
             "recording"
             if key == "movement_capture"
             else "simulation"
-            if tool.hardware or key in {"joints", "dmp_play", "mimic_sim", "pose_play"}
+            if (tool.hardware and not maintenance) or key in {"joints", "dmp_play", "mimic_sim", "pose_play"}
             else "training"
             if key in {"emg_train", "movement_train"}
             else "analysis"
         )
-        alongside_monitor = key in {"robot_can_status", "robot_can_feedback", "motor_test", "robot_demo"} and all(
-            process.key == ROBOT_MONITOR_KEY for process in gui._active_processes()
+        alongside_monitor = key in ROBOT_MONITOR_COMPATIBLE_TOOLS and all(
+            process.key == ROBOT_MONITOR_KEY and not process.stopping
+            for process in gui._active_processes()
         )
-        started = gui._start_program(
-            tool.title,
-            kind,
-            command,
-            parallel=alongside_monitor or (not tool.hardware and kind not in {"recording", "simulation"}),
-            process_key=f"tool:{key}",
-            stop_input=STOP_COMMAND
-            if tool.module in COOPERATIVE_MODULES or tool.module == "benchmark_runtime.py"
-            else None,
-            **({"initial_input": initial_input} if initial_input is not None else {}),
-            output_path=(values.get("output") or values.get("save"))
-            if key != "movement_capture"
-            else None,
-        )
-        if started:
-            output = values.get("output") or values.get("save")
-            if output or key not in {"dmp_comparison", "dmp_play"}:
-                self.last_output.set(str(output) if output else "")
-            self.action_status.set(
-                tool.title
-                + ": started. "
-                + (f"Output: {output}. " if output else "")
-                + "Progress and errors are in Activity."
+        def start(*, on_exit=None):
+            def maintenance_finished():
+                self.can_maintenance_pending = False
+                if on_exit is not None:
+                    on_exit()
+
+            if maintenance:
+                self.can_maintenance_pending = True
+            started = gui._start_program(
+                tool.title,
+                kind,
+                command,
+                parallel=maintenance or alongside_monitor or (
+                    not tool.hardware and kind not in {"recording", "simulation"}
+                ),
+                process_key=f"tool:{key}",
+                can_writer=can_writer,
+                on_exit=maintenance_finished if maintenance else None,
+                stop_input=STOP_COMMAND
+                if tool.module in COOPERATIVE_MODULES or tool.module == "benchmark_runtime.py"
+                else None,
+                **({"initial_input": initial_input} if initial_input is not None else {}),
+                output_path=(values.get("output") or values.get("save"))
+                if key != "movement_capture"
+                else None,
             )
-            if dialog is not None:
-                gui.background_tasks.cancel(f"tool-capability:{key}")
-                self.dialogs.pop(key, None)
-                dialog.destroy()
-        return started
+            if maintenance and not started:
+                self.can_maintenance_pending = False
+            if started:
+                output = values.get("output") or values.get("save")
+                if output or key not in {"dmp_comparison", "dmp_play"}:
+                    self.last_output.set(str(output) if output else "")
+                self.action_status.set(
+                    tool.title
+                    + ": started. "
+                    + (f"Output: {output}. " if output else "")
+                    + "Progress and errors are in Activity."
+                )
+                if dialog is not None and dialog.winfo_exists():
+                    gui.background_tasks.cancel(f"tool-capability:{key}")
+                    self.dialogs.pop(key, None)
+                    dialog.destroy()
+            return started
+
+        if writers:
+            return self._after_releasing_can(tool.title, writers, start)
+        return start()
 
     def open_output(self):
         value = self.last_output.get()

@@ -21,7 +21,27 @@ from aurora.robot.can_protocol import AXES, MOTOR_AXES, SERVO_AXES
 from aurora.robot.orin_bundle import bundle_bytes
 from aurora.robot.ssh_password import PasswordPrompt, read_password
 
-CAN_RESTART_SCRIPT = """
+CAN_READY_SCRIPT = r"""
+import re
+import subprocess
+import sys
+
+def report_can_state(ip, interface):
+    output = subprocess.check_output(
+        [ip, "-d", "-s", "link", "show", "dev", interface], text=True, timeout=3,
+    )
+    print(output.rstrip(), flush=True)
+    state = re.search(r"\bcan\s+(?:<[^>]*>\s+)?state (\S+)", output)
+    observed = state[1] if state else "unknown"
+    if observed != "ERROR-ACTIVE":
+        sys.exit(
+            interface + " remains " + observed +
+            ". Check CAN feedback to see whether the ESP32s are sending frames."
+        )
+    print(interface + ": ERROR-ACTIVE. Check CAN feedback to confirm the ESP32s are sending.", flush=True)
+"""
+
+CAN_RESTART_SCRIPT = CAN_READY_SCRIPT + """
 import json
 import re
 import shutil
@@ -74,11 +94,26 @@ else:
     auth = [sudo, "-n"]
 
 report_queue("before")
-# Finish the down/up pair even if the desktop closes its SSH connection.
+# Finish reconfiguring even if the desktop closes its SSH connection.
 for name in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
     signal.signal(name, signal.SIG_IGN)
+if interface == "can0" and len(sys.argv) > 3:
+    try:
+        result = subprocess.run(
+            auth + ["sh", "-c", sys.argv[3], "aurora-can", interface, "reload"],
+            input=password, timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        sys.exit("Could not reload mttcan: " + str(error))
+    if result.returncode:
+        sys.exit("Could not reload mttcan and configure can0. See the command output above.")
+    report_queue("after")
+    report_can_state(ip, interface)
+    sys.exit(0)
+
 observations = []
 for state in ("down", "up"):
+    print("+ sudo ip link set dev " + interface + " " + state, flush=True)
     try:
         result = subprocess.run(
             auth + [ip, "link", "set", "dev", interface, state],
@@ -97,13 +132,13 @@ for state in ("down", "up"):
 
 print(interface + " after down: " + observations[0], flush=True)
 print(interface + " after up: " + observations[1], flush=True)
-subprocess.run([ip, "-d", "-s", "link", "show", "dev", interface], check=True, timeout=3)
 report_queue("after")
 if observations != ["DOWN", "UP"]:
     sys.exit("The down/up transition could not be verified.")
+report_can_state(ip, interface)
 """
 
-CAN_START_SCRIPT = """
+CAN_START_SCRIPT = CAN_READY_SCRIPT + """
 import shutil
 import signal
 import subprocess
@@ -125,7 +160,7 @@ result = subprocess.run(auth + ["sh", "-c", sys.argv[2], "aurora-can", "can0"],
                         input=password, timeout=15)
 if result.returncode:
     sys.exit(result.returncode)
-subprocess.run(["ip", "-d", "-s", "link", "show", "dev", "can0"], check=True, timeout=3)
+report_can_state("ip", "can0")
 """
 
 ORIN_INSTALL_SCRIPT = """
@@ -167,23 +202,27 @@ import io
 import runpy
 import sys
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from zipfile import ZipFile
 
-with (Path.home() / ".aurora-motor-panel.lock").open("a") as lock:
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        sys.exit("Close the existing motor session before opening another.")
-    for command in Path("/proc").glob("[0-9]*/cmdline"):
+live = sys.argv[2] == "bench"
+session = (Path.home() / ".aurora-motor-panel.lock").open("a") if live else nullcontext()
+with session as lock:
+    if live:
         try:
-            arguments = command.read_bytes().split(b"\0")
-        except OSError:
-            continue
-        if b"--live" in arguments and any(
-            item.rsplit(b"/", 1)[-1] == b"motor_control.py" for item in arguments
-        ):
-            sys.exit("Close the existing live motor panel on Orin first.")
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("Close the existing motor session before opening another.")
+        for command in Path("/proc").glob("[0-9]*/cmdline"):
+            try:
+                arguments = command.read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if b"--live" in arguments and any(
+                item.rsplit(b"/", 1)[-1] == b"motor_control.py" for item in arguments
+            ):
+                sys.exit("Close the existing live motor panel on Orin first.")
     with tempfile.TemporaryDirectory(prefix="aurora-pose-") as directory:
         with ZipFile(io.BytesIO(base64.b64decode(sys.argv[1]))) as kit:
             kit.extractall(directory)
@@ -248,6 +287,9 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
                 "password" if password_auth else "key",
             ]
         )
+        if interface == "can0":
+            setup = (RESOURCE_DIRECTORY / "scripts/orin/agx_setup_can.sh").read_text(encoding="utf-8")
+            command.append(shlex.quote(setup))
         return command
     if action == "start":
         if interface != "can0":
@@ -269,12 +311,14 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
             raise ValueError("Invalid offline kit checksum.")
         command.extend([host, "python3", "-c", shlex.quote(ORIN_INSTALL_SCRIPT), digest])
         return command
-    if action == "bench" and set(axes) & SERVO_AXES.keys():
+    if action in {"status", "feedback"} or (action == "bench" and set(axes) & SERVO_AXES.keys()):
         kit = base64.b64encode(bundle_bytes()).decode("ascii")
         command.extend([
             host, "python3", "-c", shlex.quote(ORIN_POSE_SCRIPT), kit,
-            "bench", "--interface", interface, "--axes", *axes,
+            action, "--interface", interface,
         ])
+        if axes:
+            command.extend(["--axes", *axes])
         return command
     command.extend(
         [
@@ -288,7 +332,7 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
     )
     if action == "elbow":
         command.extend(["--count", str(count)])
-    if action in {"bench", "feedback"} and axes:
+    if action == "bench" and axes:
         command.extend(["--axes", *axes])
     return command
 
@@ -357,16 +401,16 @@ class RemoteBench:
             self.send("heartbeat")
             self.next_heartbeat = now + 0.3
 
-    def shutdown(self):
+    def shutdown(self, *, timeout=0.5):
         if self.closed:
-            return
+            return self.process.poll() == 0
         with contextlib.suppress(OSError):
             self.send("close")
         self.closed = True
         with contextlib.suppress(OSError):
             self.process.stdin.close()
         try:
-            self.process.wait(timeout=0.5)
+            self.process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait()
@@ -376,6 +420,7 @@ class RemoteBench:
         self.process.stderr.close()
         if self.prompt:
             self.prompt.close()
+        return self.process.returncode == 0
 
 
 def main(argv=None):

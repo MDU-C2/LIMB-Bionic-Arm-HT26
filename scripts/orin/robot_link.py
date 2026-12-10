@@ -51,6 +51,13 @@ REPORT_AXES = {report: key for key, (_, _, _, report) in AXES.items()}
 CAN_ERR_FLAG = 0x20000000
 CAN_ERR_BUSOFF = 0x40
 CAN_ERR_MASK = 0x1FFFFFFF
+CAN_ERROR_CLASSES = (
+    "TX timeout", "arbitration lost", "controller", "protocol", "transceiver",
+    "no ACK", "bus-off", "bus error", "restarted", "error counters",
+)
+CAN_EFF_FLAG = 0x80000000
+CAN_RTR_FLAG = 0x40000000
+CAN_SAMPLE_LIMIT = 32
 STOP_ATTEMPTS = 3
 TX_CONFIRM_TIMEOUT = 0.1
 TX_FRAME_INTERVAL = 0.003
@@ -476,7 +483,9 @@ def require_transmit_progress(interface):
 def run_bench(interface, axes, *, demo=False):
     state, rate, modes, _, _ = link_status(interface)
     restricted_modes = modes & {"LOOPBACK", "LISTEN-ONLY"}
-    listen_states = {"ERROR-ACTIVE"} if demo else {"ERROR-ACTIVE", "ERROR-WARNING", "ERROR-PASSIVE"}
+    listen_states = (
+        {"ERROR-ACTIVE"} if demo else {"ERROR-ACTIVE", "ERROR-WARNING", "ERROR-PASSIVE", "BUS-OFF"}
+    )
     if state not in listen_states or rate != BITRATE or restricted_modes:
         mode = ", ".join(sorted(restricted_modes)) or "normal mode"
         raise RuntimeError(
@@ -496,6 +505,7 @@ def run_bench(interface, axes, *, demo=False):
         bench = (DemoBench if demo else Bench)(axes, transmit, emit, monotonic())
         source = sys.stdin.fileno()
         pending = b""
+        waiting_after_bus_off = state == "BUS-OFF"
         try:
             emit("ready", version=DEMO_PROTOCOL if demo else ADJUSTABLE_LIMITS_PROTOCOL_VERSION, can_state=state)
             while True:
@@ -509,7 +519,16 @@ def run_bench(interface, axes, *, demo=False):
                             frame = can.recv(FRAME.size)
                         except BlockingIOError:
                             break
+                        if not demo and not (bench.active or bench.servo_deadlines) and is_bus_off(frame):
+                            bench.feedback.clear()
+                            bench.reported_at.clear()
+                            if not waiting_after_bus_off:
+                                emit("feedback_lost", message="CAN entered BUS-OFF. Waiting for new feedback.")
+                            waiting_after_bus_off = True
+                            continue
                         bench.receive(frame, monotonic())
+                        if waiting_after_bus_off and bench.feedback:
+                            waiting_after_bus_off = False
                 if source in inputs:
                     block = os.read(source, 4096)
                     if not block:
@@ -550,20 +569,47 @@ def run_bench(interface, axes, *, demo=False):
             bench.stop_active()
 
 
+def print_can_snapshot(interface, heading):
+    print(f"{heading} on {socket.gethostname()}")
+    status = link_status(interface, show_details=True)
+    queue = read_transmit_queue(interface)
+    if queue is None:
+        print("Linux TX queue: counters unavailable")
+    else:
+        sent, dropped, pending = queue
+        print(f"Linux TX queue: {sent} sent, {dropped} dropped, {pending} pending")
+    return status
+
+
+def describe_can_frame(ident):
+    if ident & CAN_ERR_FLAG:
+        mask = ident & CAN_ERR_MASK
+        classes = ", ".join(label for bit, label in enumerate(CAN_ERROR_CLASSES) if mask & (1 << bit))
+        return f"error 0x{mask:03X} ({classes or 'unclassified'})"
+    extended = bool(ident & CAN_EFF_FLAG)
+    can_id = ident & (CAN_ERR_MASK if extended else 0x7FF)
+    flags = " extended" if extended else ""
+    if ident & CAN_RTR_FLAG:
+        flags += " remote"
+    return f"0x{can_id:0{8 if extended else 3}X}{flags}"
+
+
 def watch_feedback(interface, axes):
     """Observe feedback frames without sending a CAN command."""
-    state, rate, _, before, _ = link_status(interface)
+    state, rate, _, before, _ = print_can_snapshot(interface, "Before CAN capture")
     print(f"{interface}: {state} at {rate} bit/s. Listening for 3 seconds.", flush=True)
     observations = {key: [0, None, None] for key in axes}
     data_ids = Counter()
     errors = Counter()
+    samples = {}
     bus_off = False
     with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as can:
         can.setsockopt(
             socket.SOL_CAN_RAW, socket.CAN_RAW_ERR_FILTER, struct.pack("=I", CAN_ERR_MASK)
         )
         can.bind((interface,))
-        deadline = monotonic() + 3.0
+        started = monotonic()
+        deadline = started + 3.0
         while (remaining := deadline - monotonic()) > 0:
             can.settimeout(remaining)
             try:
@@ -572,7 +618,11 @@ def watch_feedback(interface, axes):
                 break
             if len(frame) != FRAME.size:
                 continue
-            ident, size, _ = FRAME.unpack(frame)
+            ident, size, data = FRAME.unpack(frame)
+            key = (ident, size)
+            if len(samples) < CAN_SAMPLE_LIMIT and key not in samples:
+                body = data[:size].hex(" ") if not ident & CAN_RTR_FLAG else ""
+                samples[key] = (monotonic() - started, body)
             if ident & CAN_ERR_FLAG:
                 errors[ident & CAN_ERR_MASK] += 1
                 bus_off |= is_bus_off(frame)
@@ -592,15 +642,20 @@ def watch_feedback(interface, axes):
             f"{count} frames, {first:.2f} to {last:.2f} deg" if count else "no valid angle frames"
         )
         print(f"{label} (0x{ident:03X}): {result}")
-    if data_ids:
-        counts = ", ".join(
-            f"0x{ident:X}/{size} bytes ×{count}" for (ident, size), count in data_ids.most_common(6)
-        )
-        print(f"CAN frames from all IDs: {sum(data_ids.values())}. Most frequent: {counts}")
-    if errors:
-        classes = ", ".join(f"0x{mask:X} ×{count}" for mask, count in errors.most_common(6))
-        print(f"CAN error frames: {sum(errors.values())}. Error class masks: {classes}")
-    state, rate, modes, after, counters = link_status(interface)
+    print(f"Capture totals: {sum(data_ids.values())} data/remote frames, "
+          f"{sum(errors.values())} error frames")
+    for (ident, size), (seconds, body) in samples.items():
+        count = data_ids[ident, size]
+        if ident & CAN_ERR_FLAG:
+            count = errors[ident & CAN_ERR_MASK]
+        print(f"  +{seconds:.3f}s {describe_can_frame(ident)} DLC={size} "
+              f"count={count} first={body or '-'}")
+    omitted = len(data_ids.keys() - samples.keys()) + len(
+        errors.keys() - {ident & CAN_ERR_MASK for ident, _ in samples if ident & CAN_ERR_FLAG}
+    )
+    if omitted:
+        print(f"  {omitted} more frame types omitted from the sample")
+    state, rate, modes, after, counters = print_can_snapshot(interface, "After CAN capture")
     changes = {key: after[key] - value for key, value in before.items()}
     print(f"CAN after listen: {state}, TX/RX errors {counters}, counter changes {changes}")
     if bus_off:
@@ -648,7 +703,7 @@ def main(argv=None):
                 signal.signal(getattr(signal, name), interrupt)
     try:
         if args.action == "status":
-            state, rate, modes, totals, current = link_status(args.interface)
+            state, rate, modes, totals, current = print_can_snapshot(args.interface, "CAN status")
             print(f"{args.interface}: {state} at {rate} bit/s")
             print(f"Modes: {', '.join(sorted(modes - {''})) or 'normal'}")
             print(f"TX/RX counters: {current or 'unavailable'}")

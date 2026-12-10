@@ -539,7 +539,7 @@ TOOLS = {
             Setting("channel", "CAN interface", "--interface", "can0"),
         ),
         (),
-        "Bring the existing CAN interface down and back up on Orin. Close the motor panel and physically disconnect motor power before restarting.",
+        "Reload CAN on Orin. Disconnect motor power first. The motor panel reconnects after setup and Serial monitor stays open.",
         prefix=("restart",),
         hardware=True,
     ),

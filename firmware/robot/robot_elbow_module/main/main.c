@@ -1,10 +1,10 @@
-/* Oskar Lind, Jonas Gerne, Majd */
 #include <inttypes.h>
 #include <math.h>
 
 #include "can_driver.h"
 #include "driver/gpio.h"
 #include "driver/spi_slave.h"
+#include "driver/twai.h"
 #include "elbow_feedback.h"
 #include "encoder.h"
 
@@ -21,11 +21,20 @@
 #include "hal/ledc_types.h"
 #include "imu.h"
 #include "limb_utils.h"
+#include "open_loop_stepper.h"
 #include "portmacro.h"
 #include "soc/gpio_num.h"
 #include "stepper.h"
 
 static const char* const TAG = "robot_elbow_module";
+
+// Demo firmware: CAN commands drive counted RMT STEP pulses without encoders.
+static const bool kEnableOpenLoopControl = true;
+// Match the starting angle to the physical pose at boot.
+static const JointAngle kOpenLoopStartingAngle = {0.0f};
+static const uint32_t kCanFaultAlerts =
+    TWAI_ALERT_ABOVE_ERR_WARN | TWAI_ALERT_ERR_PASS | TWAI_ALERT_BUS_ERROR |
+    TWAI_ALERT_ARB_LOST | TWAI_ALERT_TX_FAILED | TWAI_ALERT_RX_QUEUE_FULL;
 
 enum {
   // Elbow V3.0 CAN transceiver connector J5.
@@ -150,7 +159,29 @@ static stepper_control_handle_t s_elbow_stepper_handle = {0};
 static QueueHandle_t s_elbow_feedback_queue;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
+static void log_can_status(void) {
+  twai_status_info_t status;
+  const esp_err_t err = twai_get_status_info(&status);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Could not read TWAI status: %s", esp_err_to_name(err));
+    return;
+  }
+
+  ESP_LOGW(TAG,
+           "TWAI status: state=%d msgs_to_tx=%" PRIu32 " msgs_to_rx=%" PRIu32
+           " tx_error_counter=%" PRIu32 " rx_error_counter=%" PRIu32
+           " tx_failed_count=%" PRIu32 " arb_lost_count=%" PRIu32
+           " bus_error_count=%" PRIu32 " rx_missed_count=%" PRIu32
+           " rx_overrun_count=%" PRIu32,
+           (int)status.state, status.msgs_to_tx, status.msgs_to_rx,
+           status.tx_error_counter, status.rx_error_counter,
+           status.tx_failed_count, status.arb_lost_count, status.bus_error_count,
+           status.rx_missed_count, status.rx_overrun_count);
+}
+
 static void can_rx_task([[maybe_unused]] void* pvParameter) {
+  // STOP reply ID from the HT26 protocol, absent from this export's shared header.
+  enum { ELBOW_STOP_ACK_ID = 0x3A3 };
   uint8_t msg_rx[CAN_MAX_MESSAGE_SIZE];
   uint8_t rx_len = CAN_MAX_MESSAGE_SIZE;
   uint32_t rx_id = 0;
@@ -179,16 +210,49 @@ static void can_rx_task([[maybe_unused]] void* pvParameter) {
             deserialize_float(msg_rx, kFromLittleEndian)};
         AngularVelocity target_velocity = {
             deserialize_float(msg_rx + sizeof(float), kFromLittleEndian)};
-        stepper_set_target_angle(s_elbow_stepper_handle, target_angle);
-        stepper_set_target_velocity(s_elbow_stepper_handle, target_velocity);
+        if (!isfinite(target_angle.degree) ||
+            !isfinite(target_velocity.dps) || target_velocity.dps <= 0.0f) {
+          ESP_LOGW(TAG, "Rejected 0x240: invalid target %.2f deg or speed %.2f deg/s",
+                   target_angle.degree, target_velocity.dps);
+          break;
+        }
+        if (kEnableOpenLoopControl) {
+          const esp_err_t target_err = elbow_open_loop_set_target(target_angle, target_velocity);
+          if (target_err != ESP_OK) {
+            ESP_LOGW(TAG, "Rejected 0x240 target %.2f deg at %.2f deg/s: %s",
+                     target_angle.degree, target_velocity.dps,
+                     target_err == ESP_ERR_INVALID_STATE ? "STOP latched" : "step count out of range");
+            break;
+          }
+        } else {
+          stepper_set_target_angle(s_elbow_stepper_handle, target_angle);
+          stepper_set_target_velocity(s_elbow_stepper_handle, target_velocity);
+        }
         ESP_LOGI(TAG,
                  "Received elbow actuation: angle=%f degrees, velocity=%f dps",
                  target_angle.degree, target_velocity.dps);
         break;
       }
       case CAN_ID_ROBOT_ELBOW_UP_DOWN_STOP: {
-        stepper_set_estop(s_elbow_stepper_handle, true);
+        if (rx_len != 0 && rx_len != sizeof(uint32_t)) {
+          ESP_LOGW(TAG, "Rejected elbow STOP with invalid length: %u", rx_len);
+          break;
+        }
+        if (kEnableOpenLoopControl) {
+          elbow_open_loop_request_stop();
+        } else {
+          stepper_set_estop(s_elbow_stepper_handle, true);
+        }
         ESP_LOGI(TAG, "Received stop command: 0x%" PRIx32, rx_id);
+        const esp_err_t ack_err = can_send(ELBOW_STOP_ACK_ID, msg_rx, rx_len, 100);
+        if (ack_err == ESP_OK) {
+          ESP_LOGI(TAG, "Queued elbow STOP ACK 0x%03X (%u bytes)",
+                   (unsigned)ELBOW_STOP_ACK_ID, rx_len);
+        } else {
+          ESP_LOGE(TAG, "Could not confirm elbow STOP: %s",
+                   esp_err_to_name(ack_err));
+          log_can_status();
+        }
         break;
       }
       default: {
@@ -271,7 +335,7 @@ static void imu_task([[maybe_unused]] void* pvParameter) {
       kMinCanErrorCountPerLogging = 100,
     };
     if (can_error_count_since_last_log > kMinCanErrorCountPerLogging) {
-      can_log_twai_status();
+      log_can_status();
       can_error_count += can_error_count_since_last_log;
       can_error_count_since_last_log = 0;
       ESP_LOGW(TAG, "CAN errors: %" PRIu32 ", last_error: %s", can_error_count,
@@ -281,12 +345,59 @@ static void imu_task([[maybe_unused]] void* pvParameter) {
 }
 
 static void can_alert_task([[maybe_unused]] void* arg) {
+  const TickType_t tx_log_interval = pdMS_TO_TICKS(1000);
+  TickType_t last_tx_log = 0;
+  bool logged_tx_success = false;
+  uint32_t pending_faults = 0;
+  TickType_t last_fault_log = 0;
+  bool logged_fault = false;
+
+  while (true) {
+    uint32_t alerts = 0;
+    const TickType_t wait = pending_faults ? tx_log_interval : portMAX_DELAY;
+    const esp_err_t status = twai_read_alerts(&alerts, wait);
+    if (status != ESP_OK && status != ESP_ERR_TIMEOUT) {
+      ESP_LOGW(TAG, "Unable to read TWAI alerts: %s", esp_err_to_name(status));
+      vTaskDelay(tx_log_interval);
+      continue;
+    }
+    const TickType_t now = xTaskGetTickCount();
+    pending_faults |= alerts & kCanFaultAlerts;
+    if (pending_faults && (!logged_fault || now - last_fault_log >= tx_log_interval)) {
+      ESP_LOGW(TAG, "CAN alerts:%s%s%s%s%s%s",
+               pending_faults & TWAI_ALERT_ABOVE_ERR_WARN ? " error-warning" : "",
+               pending_faults & TWAI_ALERT_ERR_PASS ? " error-passive" : "",
+               pending_faults & TWAI_ALERT_BUS_ERROR ? " bus-error" : "",
+               pending_faults & TWAI_ALERT_ARB_LOST ? " arbitration-lost" : "",
+               pending_faults & TWAI_ALERT_TX_FAILED ? " transmission-failed" : "",
+               pending_faults & TWAI_ALERT_RX_QUEUE_FULL ? " receive-queue-full" : "");
+      log_can_status();
+      pending_faults = 0;
+      last_fault_log = now;
+      logged_fault = true;
+    }
+
+    if (alerts & TWAI_ALERT_BUS_OFF) {
+      ESP_LOGW(TAG, "CAN bus in Bus Off state");
+      log_can_status();
 #if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
-  ESP_ERROR_CHECK_WITHOUT_ABORT(can_monitor_transmission(true));
-#else
-  ESP_ERROR_CHECK_WITHOUT_ABORT(can_monitor_transmission(false));
+      ESP_ERROR_CHECK_WITHOUT_ABORT(twai_initiate_recovery());
 #endif
-  vTaskDelete(NULL);
+    } else if (alerts & TWAI_ALERT_BUS_RECOVERED) {
+      ESP_LOGW(TAG, "CAN bus recovered from Bus Off state");
+#if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
+      ESP_ERROR_CHECK_WITHOUT_ABORT(twai_start());
+#endif
+    }
+
+    if (alerts & TWAI_ALERT_TX_SUCCESS) {
+      if (!logged_tx_success || now - last_tx_log >= tx_log_interval) {
+        ESP_LOGI(TAG, "TWAI TX success: CAN frame transmitted and ACKed");
+        logged_tx_success = true;
+        last_tx_log = now;
+      }
+    }
+  }
 }
 
 typedef struct {
@@ -382,6 +493,32 @@ static bool read_elbow_encoder_angle(EncoderAngle* angle, TickType_t wait) {
   return true;
 }
 
+// Send either the measured or estimated angle using the existing CAN format.
+static void publish_elbow_angle(JointAngle angle) {
+  float can_angle = htolef(angle.degree);
+  esp_err_t err = can_send(CAN_ID_ROBOT_ELBOW_UP_DOWN_POTENTIOMETER,
+                           (uint8_t*)&can_angle, sizeof(can_angle), 0);
+  static unsigned int can_errors_count = 0;
+  if (err != ESP_OK && can_errors_count++ % 100 == 0) {
+    log_can_status();
+    ESP_LOGW(TAG,
+             "Error sending elbow status over CAN (%s), total error count %u",
+             esp_err_to_name(err), can_errors_count);
+  }
+}
+
+// Run the RMT stepper and report its estimated joint angle every 10 ms.
+static void open_loop_stepper_task([[maybe_unused]] void* arg) {
+  TickType_t last_wake_time = xTaskGetTickCount();
+  for (;;) {
+    xTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(ELBOW_OPEN_LOOP_UPDATE_MS));
+    JointAngle angle;
+    if (elbow_open_loop_update(&angle)) {
+      publish_elbow_angle(angle);
+    }
+  }
+}
+
 static void stepper_task([[maybe_unused]] void* pvParameter) {
   TickType_t last_wake_time = xTaskGetTickCount();
   bool feedback_stop_latched = false;
@@ -422,19 +559,7 @@ static void stepper_task([[maybe_unused]] void* pvParameter) {
     // Keep the existing CAN message ID and publish the current joint angle.
     const JointAngle current_joint_angle =
         to_joint_angle(&s_elbow_stepper_cfg.encoder, current_encoder_angle);
-    float can_angle = htolef(current_joint_angle.degree);
-    esp_err_t err = can_send(CAN_ID_ROBOT_ELBOW_UP_DOWN_POTENTIOMETER,
-                             (uint8_t*)&can_angle, sizeof(can_angle), 0);
-    static unsigned int can_errors_count = 0;
-    if (err != ESP_OK) {
-      if (can_errors_count++ % 100 == 0) {
-        can_log_twai_status();
-        ESP_LOGW(
-            TAG,
-            "Error sending elbow status over CAN: %s, total error count: %u",
-            esp_err_to_name(err), can_errors_count);
-      }
-    }
+    publish_elbow_angle(current_joint_angle);
 
     static uint32_t status_counter = 0;
     enum {
@@ -475,9 +600,8 @@ static void stepper_task([[maybe_unused]] void* pvParameter) {
   }
 }
 
-void app_main(void) {
-  ESP_LOGI(TAG, "Robot elbow module starting...");
-
+// Initialize encoder feedback and the LEDC motor from the first valid angle.
+static bool init_encoder_stepper(void) {
   const Encoder* calibration = &s_elbow_stepper_cfg.encoder;
   const float encoder_ratio = calibration->joint_angle_to_encoder_angle_ratio;
   const bool calibration_valid =
@@ -492,7 +616,7 @@ void app_main(void) {
     ESP_LOGW(TAG, "Elbow motor startup blocked: encoder calibration is missing or invalid");
   }
   if (!init_elbow_feedback_spi() || !calibration_valid) {
-    return;
+    return false;
   }
 
   ESP_LOGI(TAG, "Waiting for initial elbow encoder feedback over SPI");
@@ -506,6 +630,27 @@ void app_main(void) {
     ESP_LOGE(TAG, "Failed to initialize elbow stepper: %s",
              esp_err_to_name(stepper_error));
     abort();
+  }
+  return true;
+}
+
+void app_main(void) {
+  ESP_LOGI(TAG, "Robot elbow module starting...");
+
+  if (kEnableOpenLoopControl) {
+    ESP_LOGW(TAG,
+             "ENCODER-FREE RMT MODE: physical boot pose is treated as 0 deg");
+    const esp_err_t err = elbow_open_loop_init(
+        &s_elbow_stepper_cfg, kOpenLoopStartingAngle);
+    if (err != ESP_OK) {
+      ESP_LOGE(TAG, "Failed to initialize open-loop stepper (%s)", esp_err_to_name(err));
+      return;
+    }
+    ESP_LOGI(TAG, "Elbow boot angle %.2f deg, stepper speed caps +%.1f/-%.1f deg/s",
+             kOpenLoopStartingAngle.degree, s_elbow_stepper_cfg.max_speed_increasing_angle.dps,
+             s_elbow_stepper_cfg.max_speed_decreasing_angle.dps);
+  } else if (!init_encoder_stepper()) {
+    return;
   }
 
   // Initialize CAN.
@@ -524,6 +669,9 @@ void app_main(void) {
                esp_err_to_name(err));
       abort();
     }
+    const uint32_t enabled_alerts =
+        TWAI_ALERT_TX_SUCCESS | TWAI_ALERT_BUS_OFF | TWAI_ALERT_BUS_RECOVERED | kCanFaultAlerts;
+    ESP_ERROR_CHECK(twai_reconfigure_alerts(enabled_alerts, NULL));
     ESP_LOGI(TAG, "CAN initialized (TX=%d, RX=%d, %d baud)", CAN_TX_PIN,
              CAN_RX_PIN, CAN_BAUDRATE);
   }
@@ -599,9 +747,9 @@ void app_main(void) {
 
   {
     BaseType_t err = xTaskCreate(can_alert_task, "can_alerts", TASK_STACK_DEPTH,
-                                 NULL, TASK_CAN_RX_PRIORITY - 1, NULL);
+                                 NULL, TASK_CAN_RX_PRIORITY + 1, NULL);
     if (err != pdPASS) {
-      ESP_LOGE(TAG, "Failed to create CAN alert task, err code: %ld", (long)err);
+      ESP_LOGE(TAG, "Failed to create can_alerts task, err code: %ld", (long)err);
       abort();
     }
   }
@@ -618,7 +766,9 @@ void app_main(void) {
 #endif
 
   {
-    BaseType_t err = xTaskCreate(stepper_task, "stepper_task", TASK_STACK_DEPTH,
+    const TaskFunction_t motor_task =
+        kEnableOpenLoopControl ? open_loop_stepper_task : stepper_task;
+    BaseType_t err = xTaskCreate(motor_task, "stepper_task", TASK_STACK_DEPTH,
                                  NULL, TASK_STEPPER_UPDATE_PRIORITY, NULL);
     if (err != pdPASS) {
       ESP_LOGE(TAG, "Failed to create stepper task, err code: %ld", (long)err);

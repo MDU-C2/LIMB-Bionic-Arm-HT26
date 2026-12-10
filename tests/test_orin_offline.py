@@ -41,6 +41,7 @@ class OrinOfflineTests(unittest.TestCase):
         serial = SimpleNamespace(Serial=Mock(return_value=serial_port))
         with (
             patch.dict(sys.modules, {"serial": serial}),
+            patch("aurora.robot.serial_monitor._list_ports", return_value=[]),
             patch("aurora.robot.serial_monitor.enable_ctrl_break_as_interrupt") as stop,
         ):
 
@@ -54,6 +55,38 @@ class OrinOfflineTests(unittest.TestCase):
             output.assert_any_call("TWAI TX success", flush=True)
         serial_port.open.assert_called_once()
 
+    def test_serial_monitor_follows_the_same_device_to_a_new_com_port(self):
+        usb = dict(vid=0x303A, pid=0x1001, location=None)
+        original = SimpleNamespace(device="COM9", serial_number="hand", **usb)
+        other = SimpleNamespace(device="COM9", serial_number="other", **usb)
+        returned = SimpleNamespace(device="COM10", serial_number="hand", **usb)
+        old_port, new_port = Mock(), Mock()
+        for port in (old_port, new_port):
+            port.__enter__ = Mock(return_value=port)
+            port.__exit__ = Mock(return_value=False)
+        old_port.read_until.side_effect = PermissionError(13, "ClearCommError failed")
+        serial = SimpleNamespace(Serial=Mock(side_effect=[old_port, new_port]))
+        with (
+            patch.dict(sys.modules, {"serial": serial}),
+            patch("aurora.robot.serial_monitor._list_ports", side_effect=[
+                [original], [other], [other, returned],
+            ]),
+            patch("aurora.robot.serial_monitor.RECONNECT_INTERVAL", 0),
+            patch("aurora.robot.serial_monitor.enable_ctrl_break_as_interrupt") as stop,
+            patch("builtins.print") as output,
+        ):
+            def read_boot(**_):
+                stop.call_args.kwargs["on_stop"]()
+                return b"Project name: robot_hand_motor_module\r\n"
+
+            new_port.read_until.side_effect = read_boot
+            self.assertEqual(serial_monitor(["--port", "COM9"]), 0)
+        old_port.__exit__.assert_called_once()
+        self.assertEqual(old_port.port, "COM9")
+        self.assertEqual((new_port.port, new_port.dtr, new_port.rts), ("COM10", False, False))
+        output.assert_any_call("Reconnected on COM10 at 115200 baud.", flush=True)
+        output.assert_any_call("Project name: robot_hand_motor_module", flush=True)
+
     def test_start_passes_password_only_on_stdin_and_reports_can0(self):
         setup = "project setup body"
         with (
@@ -62,6 +95,7 @@ class OrinOfflineTests(unittest.TestCase):
             patch("signal.SIGHUP", 1, create=True),
             patch("signal.signal"),
             patch("shutil.which", return_value="/usr/bin/sudo"),
+            patch("subprocess.check_output", return_value="can state ERROR-ACTIVE") as report,
             patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as run,
         ):
             exec(CAN_START_SCRIPT, {})
@@ -70,7 +104,7 @@ class OrinOfflineTests(unittest.TestCase):
             ["/usr/bin/sudo", "-S", "-p", "", "sh", "-c", setup, "aurora-can", "can0"],
         )
         self.assertEqual(run.call_args_list[0].kwargs["input"], b"example only\n")
-        self.assertEqual(run.call_args_list[1].args[0][-1], "can0")
+        self.assertEqual(report.call_args.args[0][-1], "can0")
         with self.assertRaisesRegex(ValueError, "CAN0"):
             orin_command("robot@orin", "start", "can1")
 
@@ -133,6 +167,7 @@ class OrinOfflineTests(unittest.TestCase):
                     b'[{"flags":["NOARP"]}]',
                     b'[{"flags":["NOARP","UP"]}]',
                     " backlog 0b 0p requeues 7",
+                    "can <BERR-REPORTING> state ERROR-ACTIVE",
                 ],
             ),
             patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as run,
@@ -140,25 +175,60 @@ class OrinOfflineTests(unittest.TestCase):
         ):
             exec(CAN_RESTART_SCRIPT, {})
         actions = run.call_args_list
-        self.assertEqual(len(actions), 3)
-        for action, state in zip(actions[:2], ("down", "up"), strict=True):
+        self.assertEqual(len(actions), 2)
+        for action, state in zip(actions, ("down", "up"), strict=True):
             self.assertEqual(
                 action.args[0],
                 ["/sbin/sudo", "-S", "-p", "", "/sbin/ip", "link", "set", "dev", "can0", state],
             )
             self.assertEqual(action.kwargs["input"], b"example only\n")
         self.assertEqual(
-            actions[-1].args[0], ["/sbin/ip", "-d", "-s", "link", "show", "dev", "can0"]
-        )
-        self.assertEqual(
             [call.args[0] for call in show.call_args_list],
             [
                 "Linux TX queue before restart: 2 pending packet(s)",
+                "+ sudo ip link set dev can0 down",
+                "+ sudo ip link set dev can0 up",
                 "can0 after down: DOWN",
                 "can0 after up: UP",
                 "Linux TX queue after restart: empty (0 pending packets)",
+                "can <BERR-REPORTING> state ERROR-ACTIVE",
+                "can0: ERROR-ACTIVE. Check CAN feedback to confirm the ESP32s are sending.",
             ],
         )
+
+    def test_can0_restart_uses_the_driver_reload_setup(self):
+        setup = "project reload setup body"
+        with (
+            patch("sys.argv", ["restart", "can0", "key", setup]),
+            patch("signal.SIGHUP", 1, create=True),
+            patch("signal.signal"),
+            patch("shutil.which", side_effect=lambda path: path),
+            patch(
+                "subprocess.check_output",
+                side_effect=[b'[{"link_type":"can"}]', "backlog 0b 0p", "backlog 0b 0p",
+                             "can state ERROR-ACTIVE"],
+            ),
+            patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as run,
+            self.assertRaises(SystemExit) as result,
+        ):
+            exec(CAN_RESTART_SCRIPT, {})
+        self.assertEqual(result.exception.code, 0)
+        self.assertEqual(run.call_args.args[0],
+                         ["sudo", "-n", "sh", "-c", setup, "aurora-can", "can0", "reload"])
+        with patch("aurora.robot.orin_connection.shutil.which", return_value="ssh"):
+            command = orin_command("robot@orin", "restart", "can0")
+        self.assertIn("modprobe -r mttcan", shlex.split(command[-1])[0])
+
+    def test_link_up_cannot_report_success_when_controller_is_error_passive(self):
+        helpers, _ = CAN_RESTART_SCRIPT.split('interface = sys.argv[1]', 1)
+        scope = {}
+        exec(helpers, scope)
+        with (
+            patch("subprocess.check_output", return_value="can state ERROR-PASSIVE"),
+            patch("builtins.print"),
+            self.assertRaisesRegex(SystemExit, "can0 remains ERROR-PASSIVE"),
+        ):
+            scope["report_can_state"]("ip", "can0")
 
     def test_robot_form_requires_an_orin_for_physical_actions(self):
         self.assertNotIn("--live", arguments_for("motor_test", {}))
@@ -183,6 +253,8 @@ class OrinOfflineTests(unittest.TestCase):
         with patch("aurora.robot.orin_connection.shutil.which", return_value="ssh"):
             command = orin_command("robot@orin", "feedback", "can0")
         self.assertEqual(command[-3:], ["feedback", "--interface", "can0"])
+        self.assertEqual(shlex.split(command[-5]), [ORIN_POSE_SCRIPT])
+        self.assertEqual(base64.b64decode(command[-4]), bundle_bytes())
         with patch("aurora.robot.orin_connection.shutil.which", return_value="ssh"):
             selected = orin_command("robot@orin", "feedback", "can0", axes=("elbow", "updown"))
         self.assertEqual(selected[-3:], ["--axes", "elbow", "updown"])
@@ -295,18 +367,19 @@ with (
     patch.object(socket, "SOL_CAN_RAW", 101, create=True),
     patch.object(socket, "CAN_RAW_ERR_FILTER", 2, create=True),
     patch("robot_link.link_status", return_value=status),
-    patch("robot_link.monotonic", side_effect=[0, 0.1, 3.1]),
+    patch("robot_link.monotonic", side_effect=[0, 0.1, 0.15, 3.1]),
     redirect_stdout(io.StringIO()) as output,
 ):
     assert watch_feedback("can0", ["elbow", "updown"]) == 0
 assert "0x4A2): 1 frame" in output.getvalue()
 assert "0x4A0): no valid angle frames" in output.getvalue()
-assert "CAN frames from all IDs: 1" in output.getvalue()
+assert "1 data/remote frames, 0 error frames" in output.getvalue()
+assert "0x4A2 DLC=4 count=1 first=00 00 00 00" in output.getvalue()
 listener.send.assert_not_called()
 
 for frame, expected in (
     (FRAME.pack(0x123, 8, bytes(8)), "CAN activity was seen"),
-    (FRAME.pack(0x20000008, 8, bytes(8)), "CAN error frames: 1"),
+    (FRAME.pack(0x20000008, 8, bytes(8)), "error 0x008 (protocol) DLC=8 count=1"),
 ):
     listener.recv.return_value = frame
     with (
@@ -316,7 +389,7 @@ for frame, expected in (
         patch.object(socket, "SOL_CAN_RAW", 101, create=True),
         patch.object(socket, "CAN_RAW_ERR_FILTER", 2, create=True),
         patch("robot_link.link_status", return_value=status),
-        patch("robot_link.monotonic", side_effect=[0, 0.1, 3.1]),
+        patch("robot_link.monotonic", side_effect=[0, 0.1, 0.15, 3.1]),
         redirect_stdout(io.StringIO()) as output,
     ):
         assert watch_feedback("can0", ["updown"]) == 1

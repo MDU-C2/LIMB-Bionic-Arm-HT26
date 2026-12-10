@@ -7,7 +7,7 @@ Use **Build** to prepare the firmware, then **Flash** to upload it.
 | Project | ESP-IDF target | Function |
 | --- | --- | --- |
 | `robot_shoulder_module` | `esp32` | Three steppers in encoder-free CAN mode |
-| `robot_elbow_module` | `esp32c3` | Elbow stepper and SPI feedback from shoulder |
+| `robot_elbow_module` | `esp32c3` | Encoder-free elbow stepper with CAN feedback from counted steps |
 | `robot_hand_motor_module` | `esp32c3` | Hand and wrist servos |
 | `elbow_open_loop_test` | `esp32c3` | Encoder-free CAN motor test using completed RMT bursts to estimate the angle |
 | `elbow_can_test` | `esp32c3` | CAN request and reply with STEP held idle |
@@ -19,10 +19,11 @@ version pinned in each project. Build each board type on the PC once while it
 has internet access to cache its toolchain. Orin can stay offline.
 Disconnect motor power when connecting a debugger or flashing a board.
 
-The elbow controller starts with calibration unset. Fill in the measured
-encoder calibration for the installed mechanism before attempting movement.
+The elbow firmware defaults to open-loop CAN. Set the travel and speed in the
+live panel for the assembled arm. If you enable SPI encoder mode, fill in the measured encoder
+calibration for the installed mechanism before attempting movement.
 The shoulder firmware defaults to open-loop CAN. It reports an estimated
-angle from STEP pulses. For an encoder-free elbow use `elbow_open_loop_test`.
+angle from STEP pulses. Choose `robot_elbow_module` for the installed elbow board.
 Both standalone pulse tests boot idle with the tracked configuration.
 
 Use **Robot** on the PC for firmware and bench checks. The [Orin guide](../../docs/orin.md)
@@ -31,8 +32,9 @@ with `elbow_can_test`. **Open AURORA motor panel** uses estimated angles and
 enables the axes that report feedback after **Set current pose as 0°**.
 Confirm STOP at the joint, with a physical power cutoff within reach.
 
-The open-loop shoulder and elbow projects echo four-byte STOP tokens when
-their STEP outputs have stopped. The hand project accepts a STOP for the wrist,
+The open-loop shoulder and elbow projects echo four-byte STOP tokens. The
+elbow echoes the token when it latches STOP. A pulse burst already in flight
+can finish. The hand project accepts a STOP for the wrist,
 each finger, or all fingers. With `AURORA_HAND_DEMO_HOME` enabled, the hand
 and wrist initialize at their configured logical minima. Verify what that
 means on the assembled hand before powering its motors.

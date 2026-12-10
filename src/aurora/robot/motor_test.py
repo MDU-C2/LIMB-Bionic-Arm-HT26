@@ -7,6 +7,7 @@ import struct
 import sys
 import time
 import tkinter as tk
+from queue import Empty, SimpleQueue
 from threading import Event
 from tkinter import messagebox, ttk
 
@@ -15,6 +16,7 @@ from aurora.robot.can_protocol import (
     ADJUSTABLE_LIMITS_PROTOCOL_VERSION,
     AXES,
     BENCH_PROTOCOL_VERSION,
+    CAN_PAUSED_PREFIX,
     DEFAULT_JOINT_SPEED_DPS,
     FEEDBACK_TIMEOUT,
     FINGER_POSES,
@@ -40,7 +42,6 @@ JOG_KEYS = {
     "leftright": ("d", "a"),
     "upper": ("q", "e"),
 }
-ZERO_LOSS_TIMEOUT = 2 * FEEDBACK_TIMEOUT
 
 
 def read_number(value, name):
@@ -75,10 +76,12 @@ def main():
         p.error("A password requires a live connection to Orin.")
     root = tk.Tk()
     root.title("AURORA | Motor controls")
-    root.resizable(False, False)
+    root.resizable(False, True)
     bus = None
     can = None
     remote = None
+    remote_mode = bool(a.live and a.host)
+    password = None
     if a.live:
         if not a.manual_zero and not messagebox.askyesno(
             "Bench safety",
@@ -87,13 +90,8 @@ def main():
             root.destroy()
             return
         try:
-            if a.host:
-                remote = RemoteBench(
-                    a.host,
-                    a.channel,
-                    a.verified,
-                    password=read_password() if a.password_stdin else None,
-                )
+            if remote_mode:
+                password = read_password() if a.password_stdin else None
             else:
                 import can
 
@@ -124,28 +122,44 @@ def main():
     status = tk.StringVar(
         value=(
             "Connecting to Orin..."
-            if remote
+            if remote_mode
             else "Use the jog buttons or enter absolute targets."
         )
     )
-    log = tk.Text(root, width=86, height=5, state="disabled")
+    log_panel = ttk.Frame(root)
+    log_panel.columnconfigure(0, weight=1)
+    log_panel.rowconfigure(0, weight=1)
+    log = tk.Text(log_panel, width=86, height=8, state="disabled", wrap="word")
+    log.grid(row=0, column=0, sticky="nsew")
+    log_scroll = ttk.Scrollbar(log_panel, orient="vertical", command=log.yview)
+    log_scroll.grid(row=0, column=1, sticky="ns")
+    log.configure(yscrollcommand=log_scroll.set)
     readiness = tk.StringVar()
     active = {}
     local_motion = {}
     jog_buttons = {}
+    hand_buttons = []
     remote_ready = False
     remote_version = 0
     remote_reported_fault = False
     remote_problem = None
+    pause_token = None
+    reconnect_button = None
     closing = Event()
     held_jogs = {}
-    enable_ctrl_break_as_interrupt(stdin_stop=True, on_stop=closing.set)
+    control_commands = SimpleQueue()
+    enable_ctrl_break_as_interrupt(
+        stdin_stop=True, on_stop=closing.set,
+        on_command=control_commands.put if remote_mode else None,
+    )
 
     def write(s):
         print(s, flush=True)
+        follow_tail = log.yview()[1] >= 0.999
         log.configure(state="normal")
         log.insert("end", s + "\n")
-        log.see("end")
+        if follow_tail:
+            log.see("end")
         log.configure(state="disabled")
 
     def send(key, data, **limits):
@@ -168,6 +182,8 @@ def main():
             write(f"{label}: STOP requested (CAN 0x{ident:03X}).")
 
     def stop(keys):
+        if remote_mode and not remote_ready:
+            return
         requested = False
         failed = []
         for key in keys:
@@ -207,7 +223,7 @@ def main():
         label = AXES[key][0]
         if key not in a.verified:
             raise ValueError(f"{label} is not enabled for this bench session.")
-        if remote and not remote_ready:
+        if remote_mode and not remote_ready:
             raise ValueError(remote_problem or "Connecting to Orin.")
         if a.manual_zero and remote and remote_version < BENCH_PROTOCOL_VERSION:
             raise ValueError("Update the offline Orin kit to enable motion.")
@@ -300,7 +316,10 @@ def main():
                         fields[key][1].set(f"{target:.2f} (preview)")
             if grouped:
                 remote.send("pose", targets=pose)
-                write("Targets submitted for " + ", ".join(MOTOR_AXES[key][0] for key, *_ in commands))
+                for key, data, _, _ in commands:
+                    label, ident, _, _ = MOTOR_AXES[key]
+                    target, speed = struct.unpack("<ff", data)
+                    write(f"{label}: submitted {target:.2f}° at {speed:g}°/s (CAN 0x{ident:03X}).")
         except Exception as exc:
             write(f"TX failed: {exc}")
             stop(list(active))
@@ -475,6 +494,14 @@ def main():
         return "break"
 
     def update_start_button():
+        if reconnect_button is not None:
+            reconnect_button.state(
+                ["!disabled"] if remote is None and pause_token is None else ["disabled"]
+            )
+        if remote_mode:
+            hand_state = ["!disabled"] if remote_ready and remote_version >= POSE_PROTOCOL_VERSION else ["disabled"]
+            for button in hand_buttons:
+                button.state(hand_state)
         if zero_button is not None:
             enabled = can_zero_arm() and bool(available_offsets())
             zero_button.state(["!disabled"] if enabled else ["disabled"])
@@ -506,10 +533,15 @@ def main():
 
     def show_angle(key, value):
         now = time.monotonic()
-        if key in zero_offsets and now - readings[key][1] > ZERO_LOSS_TIMEOUT:
+        previous = readings.get(key)
+        if previous is not None and now - previous[1] > FEEDBACK_TIMEOUT:
             if key in active:
                 stop([key])
             zero_offsets.pop(key, None)
+            held_jogs.pop(key, None)
+            message = f"{AXES[key][0]}: CAN feedback returned."
+            write(message)
+            status.set(f"{message} Set the current pose as 0°." if a.manual_zero else message)
         readings[key] = value, now
         if a.manual_zero and key not in zero_offsets:
             fields[key][1].set("Ready to zero")
@@ -518,6 +550,61 @@ def main():
         motion = local_motion.get(key)
         if motion is not None and motion.reached(value, now):
             complete(key, value)
+
+    def clear_remote_motion():
+        nonlocal remote_ready, remote_version
+        remote_ready = False
+        remote_version = 0
+        readings.clear()
+        zero_offsets.clear()
+        held_jogs.clear()
+        pending_stops.clear()
+        active.clear()
+        local_motion.clear()
+        for key in AXES.keys() & set(a.verified):
+            fields[key][1].set("Waiting for CAN")
+
+    def reconnect():
+        nonlocal remote, remote_problem, remote_reported_fault
+        if remote is not None or pause_token is not None or closing.is_set():
+            return
+        clear_remote_motion()
+        remote_problem = None
+        remote_reported_fault = False
+        status.set("Connecting to Orin...")
+        try:
+            remote = RemoteBench(a.host, a.channel, a.verified, password=password)
+        except (OSError, ValueError) as error:
+            remote_problem = "Could not connect to Orin. Use Reconnect Orin to try again."
+            status.set(remote_problem)
+            write(str(error))
+        update_start_button()
+
+    def apply_control_commands():
+        nonlocal remote, remote_problem, pause_token
+        for _ in range(8):
+            try:
+                command = control_commands.get_nowait()
+            except Empty:
+                return
+            token = command.get("token")
+            if not isinstance(token, str) or not token:
+                continue
+            if command.get("command") == "pause-can" and pause_token is None:
+                pause_token = token
+                remote_problem = "CAN setup in progress. Waiting to reconnect."
+                status.set(remote_problem)
+                clear_remote_motion()
+                old_remote, remote = remote, None
+                if old_remote is None or old_remote.shutdown(timeout=2.0):
+                    write("Orin disconnected for CAN setup.")
+                    print(CAN_PAUSED_PREFIX + token, flush=True)
+                else:
+                    write("Could not verify a clean Orin disconnect for CAN setup.")
+                update_start_button()
+            elif command.get("command") == "resume-can" and token == pause_token:
+                pause_token = None
+                reconnect()
 
     def read_remote():
         nonlocal remote_ready, remote_version, remote_reported_fault
@@ -535,8 +622,21 @@ def main():
                     status.set("Support the stationary arm and set its current pose as 0°.")
                 else:
                     status.set("Connected to Orin.")
+            elif kind == "feedback_lost":
+                readings.clear()
+                zero_offsets.clear()
+                held_jogs.clear()
+                for key in AXES.keys() & set(a.verified):
+                    fields[key][1].set("Waiting for CAN")
+                write(event["message"])
+                status.set(event["message"])
             elif kind == "angle":
+                first_after_loss = event["axis"] not in readings and fields[event["axis"]][1].get() == "Waiting for CAN"
                 show_angle(event["axis"], event["angle"])
+                if first_after_loss:
+                    message = f"{AXES[event['axis']][0]}: CAN feedback received."
+                    write(message)
+                    status.set(f"{message} Set the current pose as 0°." if a.manual_zero else message)
             elif kind == "reached":
                 complete(event["axis"], event["angle"])
             elif kind == "stopped":
@@ -568,10 +668,11 @@ def main():
             remote.heartbeat()
 
     def poll():
-        nonlocal remote_ready, remote_problem
+        nonlocal remote, remote_problem
         if closing.is_set():
             close()
             return
+        apply_control_commands()
         if remote or bus:
             try:
                 if remote:
@@ -596,11 +697,14 @@ def main():
                 now = time.monotonic()
                 for key, (_, current, _, _) in fields.items():
                     if key in readings and now - readings[key][1] > FEEDBACK_TIMEOUT:
-                        current.set("STALE")
+                        if current.get() != "STALE":
+                            _, _, _, report = AXES[key]
+                            write(f"{AXES[key][0]}: no fresh CAN feedback (0x{report:03X}).")
+                            current.set("STALE")
                         if key in active:
                             stop([key])
-                        if now - readings[key][1] > ZERO_LOSS_TIMEOUT:
-                            zero_offsets.pop(key, None)
+                        zero_offsets.pop(key, None)
+                        held_jogs.pop(key, None)
                 expired = [key for key, deadline in active.items() if now >= deadline]
                 if expired:
                     stop(expired)
@@ -610,25 +714,18 @@ def main():
                 if remote:
                     motion_pending = bool(active or pending_stops)
                     remote.shutdown()
-                    remote_ready = False
-                    zero_offsets.clear()
-                    held_jogs.clear()
-                    pending_stops.clear()
-                    active.clear()
-                    for _, current, _, _ in fields.values():
-                        current.set("--")
+                    remote = None
+                    clear_remote_motion()
                     if remote_reported_fault:
                         status.set(f"Orin responded: {exc}")
-                        remote_problem = "Close this panel and run Robot → Check CAN feedback."
+                        remote_problem = "Check CAN feedback, then use Reconnect Orin."
                     else:
                         status.set(str(exc))
-                        remote_problem = "Close this panel and run Robot → Check CAN status."
+                        remote_problem = "Use Reconnect Orin after checking CAN status."
                     if motion_pending:
                         remote_problem = "Verify that the arm stopped. Use the physical cutoff if needed."
-                    update_start_button()
-                    root.after(100, check_close)
-                    return
-                stop(list(active))
+                else:
+                    stop(list(active))
         now = time.monotonic()
         for key, (direction, trigger, next_at) in list(held_jogs.items()):
             if key not in active and now >= next_at:
@@ -637,6 +734,9 @@ def main():
         update_start_button()
         root.after(100, poll)
 
+    if remote_mode:
+        reconnect_button = ttk.Button(header, text="Reconnect Orin", command=reconnect)
+        reconnect_button.pack(side="right", padx=(12, 0))
     if a.manual_zero:
         zero_button = ttk.Button(header, text="Set current pose as 0°", command=zero_pose)
         zero_button.pack(side="right", padx=(12, 0))
@@ -650,8 +750,10 @@ def main():
     )
     options = ttk.Frame(root)
     options.grid(row=controls_row + 1, column=0, columnspan=6, sticky="ew", padx=8)
-    ttk.Button(options, text="Open hand", command=lambda: send_hand_pose("open")).pack(side="left")
-    ttk.Button(options, text="Close hand", command=lambda: send_hand_pose("close")).pack(side="left", padx=6)
+    for pose, caption in (("open", "Open hand"), ("close", "Close hand")):
+        button = ttk.Button(options, text=caption, command=lambda pose=pose: send_hand_pose(pose))
+        button.pack(side="left", padx=(0, 6))
+        hand_buttons.append(button)
     ttk.Label(options, text="Arm travel ±° from boot").pack(side="left", padx=(12, 4))
     ttk.Entry(options, textvariable=travel_setting, width=5).pack(side="left")
     ttk.Label(options, text="Speed cap °/s").pack(side="left", padx=(12, 4))
@@ -663,7 +765,8 @@ def main():
     ttk.Label(root, textvariable=readiness, wraplength=600).grid(
         row=controls_row + 3, column=0, columnspan=6, pady=(0, 6)
     )
-    log.grid(row=controls_row + 5, column=0, columnspan=6, padx=8, pady=8)
+    root.rowconfigure(controls_row + 5, weight=1)
+    log_panel.grid(row=controls_row + 5, column=0, columnspan=6, sticky="nsew", padx=8, pady=8)
     ttk.Label(
         root, text="Enter sends the current row. Hold to jog. Releasing finishes the current step. Esc stops all."
     ).grid(row=controls_row + 4, column=0, columnspan=6, pady=(0, 4))
@@ -720,13 +823,9 @@ def main():
                 bus.shutdown()
         root.destroy()
 
-    def check_close():
-        if closing.is_set():
-            close()
-        else:
-            root.after(100, check_close)
-
     root.protocol("WM_DELETE_WINDOW", close)
+    if remote_mode:
+        root.after_idle(reconnect)
     root.after_idle(root.focus_force)
     root.after(100, poll)
     root.mainloop()

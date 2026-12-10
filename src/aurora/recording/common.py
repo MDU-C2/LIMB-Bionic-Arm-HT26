@@ -33,7 +33,7 @@ def announce_result(path, kind="recording"):
 STOP_COMMAND = '{"command":"stop"}\n'
 
 
-def enable_ctrl_break_as_interrupt(*, stdin_stop=False, on_stop=None) -> None:
+def enable_ctrl_break_as_interrupt(*, stdin_stop=False, on_stop=None, on_command=None) -> None:
     """Reach CLI cleanup blocks, or let a GUI schedule cleanup on its event loop."""
 
     def interrupt(_number: int, _frame: object) -> None:
@@ -46,12 +46,14 @@ def enable_ctrl_break_as_interrupt(*, stdin_stop=False, on_stop=None) -> None:
             signal.signal(getattr(signal, name), interrupt)
     if stdin_stop and os.environ.get("AURORA_GUI_CONTROL") == "1":
         threading.Thread(
-            target=_read_stop_command, args=(on_stop or _thread.interrupt_main,), daemon=True
+            target=_read_control_commands,
+            args=(on_stop or _thread.interrupt_main, on_command),
+            daemon=True,
         ).start()
 
 
-def _read_stop_command(on_stop):
-    """Receive a stop command, including in console-free Windows children."""
+def _read_control_commands(on_stop, on_command=None):
+    """Receive local GUI commands, including in console-free Windows children."""
     pending = b""
     try:
         descriptor = sys.stdin.fileno()
@@ -65,9 +67,13 @@ def _read_stop_command(on_stop):
                     command = json.loads(line)
                 except (ValueError, UnicodeError):
                     continue
-                if isinstance(command, dict) and command.get("command") == "stop":
+                if not isinstance(command, dict):
+                    continue
+                if command.get("command") == "stop":
                     on_stop()
                     return
+                if on_command is not None:
+                    on_command(command)
             if len(pending) > 4096:
                 return
     except (OSError, ValueError, AttributeError):

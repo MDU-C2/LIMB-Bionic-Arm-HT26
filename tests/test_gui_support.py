@@ -539,11 +539,14 @@ class RecordingBatchTests(unittest.TestCase):
             )
 
     def test_firmware_finds_platformio_installed_in_the_python_environment(self) -> None:
+        resolve_firmware_tool.cache_clear()
+        self.addCleanup(resolve_firmware_tool.cache_clear)
         project = discover_firmware_projects()[str(Path("firmware") / "high_rate_emg_imu")]
         python = Path(r"C:\env with spaces\python.exe")
         with (
             patch("aurora.gui.project_support.shutil.which", return_value=None),
             patch("aurora.gui.project_support.importlib.util.find_spec", return_value=object()),
+            patch.object(Path, "home", return_value=Path(self._testMethodName)),
             patch.object(sys, "executable", str(python)),
         ):
             self.assertEqual(

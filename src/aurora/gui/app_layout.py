@@ -107,8 +107,8 @@ class AppLayoutMixin:
 
     def _build_notebook(self) -> None:
         """Create registered tabs in their declared order."""
-        self.notebook = ttk.Notebook(self)
-        self.notebook.grid(row=1, column=0, sticky="nsew")
+        self.notebook = ttk.Notebook(self.main_panes)
+        self.main_panes.add(self.notebook, minsize=160, stretch="always")
         self.tabs: dict[str, ttk.Frame] = {}
         for definition in TAB_DEFINITIONS:
             if definition.key in self.tabs:

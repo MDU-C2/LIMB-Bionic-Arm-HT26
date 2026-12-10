@@ -11,12 +11,14 @@ import re
 import signal
 import subprocess
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox
 
 from aurora.gui.project_support import REPOSITORY_ROOT, python_runtime_environment
+from aurora.robot.can_protocol import CAN_PAUSED_PREFIX
 
 
 @dataclass
@@ -32,6 +34,11 @@ class ManagedProcess:
     output_tail: list[str] = field(default_factory=list)
     stop_input: str | None = None
     output_path: Path | None = None
+    can_writer: bool = False
+    can_pause_token: str | None = None
+    on_exit: Callable[[], None] | None = None
+    on_line: Callable[[str], None] | None = None
+    usb_port: str = ""
 
 
 class ProcessManagerMixin:
@@ -89,12 +96,23 @@ class ProcessManagerMixin:
         stop_input: str | None = None,
         initial_input: str | None = None,
         output_path: Path | None = None,
+        can_writer: bool = False,
+        on_exit: Callable[[], None] | None = None,
+        on_line: Callable[[str], None] | None = None,
+        usb_port: str = "",
     ) -> bool:
         """Start a managed child and stream labelled output to Activity."""
         active = self._active_processes()
+        if can_writer and self.workflow.can_maintenance_active(active):
+            messagebox.showinfo("CAN setup in progress", "Wait for CAN setup to finish.")
+            return False
         if active and not parallel:
             names = ", ".join(item.name for item in active)
             messagebox.showinfo("Program running", f"Stop the active program(s) first: {names}")
+            return False
+
+        if usb_port and any(item.usb_port.casefold() == usb_port.casefold() for item in active):
+            messagebox.showinfo("Serial port in use", f"{usb_port} is already in use by another ESP32 tool.")
             return False
 
         key = process_key or f"{kind}:{name}"
@@ -117,6 +135,10 @@ class ProcessManagerMixin:
                     stop_input=stop_input,
                     initial_input=initial_input,
                     output_path=output_path,
+                    can_writer=can_writer,
+                    on_exit=on_exit,
+                    on_line=on_line,
+                    usb_port=usb_port,
                 )
 
             stop_serial = getattr(self, "_stop_serial_dashboard", None)
@@ -178,7 +200,8 @@ class ProcessManagerMixin:
             self._set_status("Start failed", "error")
             return False
 
-        managed = ManagedProcess(key, name, kind, process)
+        managed = ManagedProcess(key, name, kind, process, can_writer=can_writer,
+                                 on_exit=on_exit, on_line=on_line, usb_port=usb_port)
         managed.stop_input = stop_input
         managed.output_path = Path(output_path) if output_path else None
         log_name = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_")
@@ -224,6 +247,9 @@ class ProcessManagerMixin:
                     pass
             if managed.process.stdout is not None:
                 for line in managed.process.stdout:
+                    if managed.key == "tool:motor_test" and line.startswith(CAN_PAUSED_PREFIX):
+                        managed.can_pause_token = line.removeprefix(CAN_PAUSED_PREFIX).strip()
+                        continue
                     managed.output_tail.append(line.rstrip())
                     managed.output_tail = managed.output_tail[-60:]
                     if log is not None:
@@ -233,6 +259,9 @@ class ProcessManagerMixin:
                             with contextlib.suppress(OSError):
                                 log.close()
                             log = None
+                    if managed.on_line is not None:
+                        self._queue_process_event(("custom_line", (managed, line)))
+                        continue
                     event = "result" if line.startswith("[AURORA] ") else "line"
                     if managed.key == "recording:cup_trials" and line.startswith("[CUP] "):
                         try:
@@ -281,6 +310,11 @@ class ProcessManagerMixin:
                     break
         try:
             for event, value in events:
+                if event == "custom_line":
+                    managed, line = value
+                    if self.processes.get(managed.key) is managed and managed.on_line is not None:
+                        managed.on_line(line)
+                    continue
                 if event in {"line", "result", "cup_result"}:
                     key, name, line = value
                     if event == "result":
@@ -324,6 +358,8 @@ class ProcessManagerMixin:
                 else:
                     outcome, state = f"failed (code {return_code})", "error"
                 self._append_log(f"[{name} {outcome}]\n")
+                if managed.on_exit is not None and not self._closing_processes:
+                    managed.on_exit()
                 if managed.output_path is not None and managed.output_path.exists():
                     try:
                         self.workflow.accept_result(managed.output_path, managed.kind)

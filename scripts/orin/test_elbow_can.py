@@ -22,7 +22,7 @@ STANDARD_DATA_MASK = (
 ERROR_COUNTERS = ("re-started", "bus-errors", "error-warn", "error-pass", "bus-off")
 
 
-def link_status(interface=INTERFACE):
+def link_status(interface=INTERFACE, *, show_details=False):
     try:
         output = subprocess.check_output(
             ["ip", "-d", "-s", "link", "show", "dev", interface],
@@ -34,6 +34,8 @@ def link_status(interface=INTERFACE):
         raise RuntimeError(f"Cannot read {interface}: {error.output.strip()}") from error
     except subprocess.TimeoutExpired as error:
         raise RuntimeError(f"Timed out reading {interface}") from error
+    if show_details:
+        print(output.rstrip())
     config = re.search(r"\bcan\s+(?:<([^>]*)>\s+)?state (\S+)", output)
     bitrate = re.search(r"\bbitrate (\d+)", output)
     totals = re.search(

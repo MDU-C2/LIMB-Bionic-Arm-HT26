@@ -60,12 +60,16 @@ For manual file transfer:
    state, bitrate and error counters. This check reads Orin's interface
    without sending CAN frames.
 
-If the interface needs restarting, close the motor panel, physically disconnect
-motor power, then choose **Robot → Show setup and diagnostics → Restart CAN**. The account on Orin needs
-permission to bring the interface down and back up with `sudo ip`. The app uses
-the current password if you entered one. SSH key login with a blank password
-requires passwordless permission for those commands. Activity shows the DOWN
-and UP confirmations and the Linux transmit queue before and after the restart.
+If the interface needs restarting, physically disconnect motor power and choose
+**Robot → Show setup and diagnostics → Restart CAN**. An open motor panel pauses
+while CAN restarts and reconnects when the operation finishes. Set the current pose
+as 0° again before jogging the arm. For an SSH disconnect outside setup, use
+**Reconnect Orin** in the motor panel. Serial monitor can stay open.
+The account on Orin needs
+permission to reconfigure CAN over sudo. On the AGX Orin, restarting CAN0 brings
+CAN0 and CAN1 down, reloads `mttcan`, then configures only CAN0 at 1 Mbit/s.
+Activity shows the commands, transmit queue, and resulting controller state.
+Run **Check CAN feedback** afterward to confirm frames return.
 An empty Linux queue means zero outstanding packets in the queue reported by
 `tc`. The CAN controller's `berr-counter` and cumulative error totals are
 separate readings that may persist across a down/up. Check that the bus remains
@@ -77,8 +81,10 @@ Disconnect motor power. Plug in one ESP32 over USB, select its project and seria
 port under **Robot → Show setup and diagnostics → ESP32 firmware**, then choose **Build**, **Flash**, and
 **Serial monitor** as needed. Prepare ESP-IDF on the PC before going offline.
 
-**Serial monitor** streams the ESP32's USB output to Activity at 115200 baud.
-It can run alongside CAN feedback and motor panels. The elbow firmware logs
+**Serial monitor** opens a separate window for the ESP32's USB output at 115200 baud.
+Keep it beside the motor panel while testing, or hide it and return with
+**Show serial monitor**. Use **Stop monitoring** in that window to free the port
+and **Open saved log** to view the recorded output. The elbow firmware logs
 an acknowledged CAN transmission at most once per second, plus TWAI error
 counters when sending fails. A bus acknowledgment means another CAN node
 received the frame. Check feedback separately to see what Orin received.
@@ -87,7 +93,7 @@ received the frame. Check feedback separately to see what Orin received.
 | --- | --- |
 | Verify the elbow CAN round trip with STEP held idle | `elbow_can_test` |
 | Test an unloaded elbow with angle estimated from motor steps | `elbow_open_loop_test` |
-| Use the calibrated elbow controller with feedback from shoulder | `robot_elbow_module` |
+| Flash the installed elbow board for encoder-free CAN control | `robot_elbow_module` |
 | Use the shoulder ESP32 for its three steppers | `robot_shoulder_module` |
 | Use the hand/wrist ESP32 with the servo hardware | `robot_hand_motor_module` |
 
@@ -106,10 +112,13 @@ the motor drivers before restarting CAN.
 
 ## Check one controller at a time
 
-Use **Check CAN feedback** to listen for three seconds. With the current offline
-kit installed, Activity shows all four angle IDs, other observed IDs, error
-frames and the change in bus counters. This check and **Check CAN status** can
-run with motor power on or off. Keep the ESP32s and both CAN transceivers powered.
+Use **Check CAN feedback** to listen for three seconds. Activity shows the link
+settings and transmit queue before and after the capture, all selected angle IDs,
+frame counts, sample payloads, and decoded CAN error classes. **Check CAN status**
+shows a point-in-time link and queue snapshot. Both commands run over SSH
+without requiring an updated offline kit. Keep the ESP32s and transceivers powered.
+Drag the divider above **Activity** to resize it. **Open logs** opens the saved
+session logs so you can compare results from two PCs.
 The motor panel includes shoulder, elbow, wrist and fingers. Arm jog requires fresh
 angle feedback and a zero reference for that axis. Servo targets use the hand
 controller’s logical angles and do not display a measured position.
@@ -157,7 +166,7 @@ controller’s logical angles and do not display a measured position.
    The sequence needs encoder-free shoulder and elbow firmware that echoes
    STOP tokens, and hand firmware that implements wrist and finger STOP.
    The matching projects in this branch are `robot_shoulder_module`,
-   `elbow_open_loop_test` and `robot_hand_motor_module`.
+   `robot_elbow_module` and `robot_hand_motor_module`.
 3. Use **Check CAN feedback** and the manual bench to verify the configured
    directions and clearance. Support the unloaded arm and put lift, upper
    rotation and elbow at the ESP32s' boot reference. Verify the wrist is at

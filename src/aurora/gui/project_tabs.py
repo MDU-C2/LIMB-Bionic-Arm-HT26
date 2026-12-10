@@ -22,11 +22,14 @@ from aurora.gui.project_support import (
     resolve_firmware_tool,
 )
 from aurora.gui.project_support import has_python_dependencies as _has_python_dependencies
+from aurora.gui.serial_monitor_window import CONNECTED, SerialMonitorWindow
 from aurora.paths import RESOURCE_DIRECTORY
 from aurora.recording.common import STOP_COMMAND
 from aurora.robot.can_protocol import MOTOR_AXES
 
 ROBOT_MONITOR_KEY = "robot-serial-monitor"
+CAN_MAINTENANCE_TOOLS = frozenset({"robot_can_start", "robot_can_restart"})
+ROBOT_MONITOR_COMPATIBLE_TOOLS = {"motor_test", "robot_demo", "robot_can_status", "robot_can_feedback"}
 
 
 class ProjectTabsMixin:
@@ -394,7 +397,7 @@ class ProjectTabsMixin:
             purposes = {
                 "high_rate_emg_imu": "Wearable ESP32-C3 · EMG, both IMUs and BLE",
                 "robot_shoulder_module": "Shoulder ESP32 · three steppers with estimated angles",
-                "robot_elbow_module": "Elbow ESP32-C3 · encoder control; requires calibrated SPI feedback",
+                "robot_elbow_module": "Elbow ESP32-C3 · encoder-free CAN with TWAI diagnostics",
                 "robot_hand_motor_module": "Hand ESP32-C3 · fingers and wrist servos",
                 "elbow_can_test": "Elbow ESP32-C3 · CAN round trip with motor STEP held idle",
                 "elbow_open_loop_test": "Elbow ESP32-C3 · manual motor test with estimated position",
@@ -415,21 +418,86 @@ class ProjectTabsMixin:
             )
         self._update_controls()
 
+    def _update_robot_monitor_controls(self, active_processes) -> None:
+        monitor = next((process for process in active_processes if process.key == ROBOT_MONITOR_KEY), None)
+        view = self.robot_monitor_window
+        self.monitor_button.configure(
+            text="Show serial monitor" if view is not None else "Serial monitor",
+            state="normal" if monitor or view or self.serial_port.get().strip() else "disabled",
+        )
+        if view is not None:
+            view.set_process(monitor)
+
+    def _toggle_robot_monitor(self) -> None:
+        monitor = self.processes.get(ROBOT_MONITOR_KEY)
+        if monitor is not None and monitor.process.poll() is None:
+            self._stop_processes([monitor])
+        else:
+            self._start_robot_monitor()
+
+    def _robot_monitor_line(self, line: str) -> None:
+        view = self.robot_monitor_window
+        view.append(line)
+        if connected := CONNECTED.match(line.rstrip()):
+            port = connected[1]
+            monitor = self.processes.get(ROBOT_MONITOR_KEY)
+            if monitor is not None:
+                monitor.usb_port = port
+            view.port.set(port)
+            view.status.set(f"Listening on {port} at 115200 baud")
+            self._update_controls()
+        elif "Waiting for the USB port to return." in line:
+            view.status.set("Waiting for the USB port to return…")
+
+    def _open_robot_monitor(self) -> None:
+        view = self.robot_monitor_window
+        if view is not None:
+            view.show()
+            return
+        view = SerialMonitorWindow(
+            self.window, self.serial_port.get(), self._toggle_robot_monitor, self._open_existing,
+        )
+        self.robot_monitor_window = view
+        view.port_box.configure(values=getattr(self, "_known_serial_ports", ()))
+        view.show()
+        self._start_robot_monitor()
+
+    def _start_robot_monitor(self) -> None:
+        view = self.robot_monitor_window
+        port = view.port.get().strip()
+        if not port:
+            view.status.set("Select a serial port to start monitoring.")
+            return
+        reader = self.serial_sensor_reader
+        if reader.running and reader.port.casefold() == port.casefold():
+            view.status.set(f"{port} is already open in the USB sensor monitor.")
+            return
+        view.start(port)
+        python = console_python(Path(sys.executable))
+        started = self._start_program(
+            f"ESP32 serial monitor ({port})",
+            "serial-monitor",
+            [str(python), "-u", "-m", "aurora.robot.serial_monitor", "--port", port],
+            parallel=True,
+            process_key=ROBOT_MONITOR_KEY,
+            stop_input=STOP_COMMAND,
+            on_line=self._robot_monitor_line,
+            on_exit=view.finish,
+            usb_port=port,
+        )
+        if not started:
+            view.status.set(f"Could not open {port}. See Activity for status.")
+            view.set_process(None)
+        self._update_controls()
+
     def _run_firmware(self, action: str) -> None:
         """Build, flash, or monitor the selected firmware project."""
-        port = self.serial_port.get().strip()
-        if action in {"flash", "monitor"} and not port:
-            messagebox.showerror("Serial port required", "Select or enter the robot serial port.")
-            return
         if action == "monitor":
-            python = console_python(Path(sys.executable))
-            self._start_program(
-                f"ESP32 serial monitor ({port})",
-                "firmware",
-                [str(python), "-u", "-m", "aurora.robot.serial_monitor", "--port", port],
-                process_key=ROBOT_MONITOR_KEY,
-                stop_input=STOP_COMMAND,
-            )
+            self._open_robot_monitor()
+            return
+        port = self.serial_port.get().strip()
+        if action == "flash" and not port:
+            messagebox.showerror("Serial port required", "Select or enter the robot serial port.")
             return
         project = self.firmware_projects.get(self.firmware_project.get())
         if project is None:
@@ -455,6 +523,8 @@ class ProjectTabsMixin:
             "firmware",
             command,
             working_directory=project.directory,
+            parallel=all(process.key == ROBOT_MONITOR_KEY for process in self._active_processes()),
+            usb_port=port if action == "flash" else "",
         )
 
     # Project status

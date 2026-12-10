@@ -6,10 +6,11 @@ mainmenu "Robot hand motor module"
             help
                 Use the minimum configured servo angles as the thumbs-up demo reference.
         config IMU_ENABLED
-            bool "Enable IMU"
-            default y
+            bool "Enable optional hand IMU"
+            default n
             help
-                This option enables the IMU. In case the IMU isn't needed, you can turn it off using this option.
+                Enable telemetry when a hand IMU is installed and wired.
+                Wrist and finger CAN control does not require the IMU.
         config FORCE_REENABLE_CAN_ON_BUS_OFF
             bool "Force reenable CAN on bus off"
             default n

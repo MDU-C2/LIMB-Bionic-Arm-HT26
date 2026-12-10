@@ -69,7 +69,7 @@ from aurora.gui.project_support import (
     project_path,
     resolve_firmware_tool,
 )
-from aurora.gui.project_tabs import ProjectTabsMixin
+from aurora.gui.project_tabs import ROBOT_MONITOR_KEY, ProjectTabsMixin
 from aurora.gui.recording_tab import RecordingTabMixin
 from aurora.gui.session import ApplicationSession
 from aurora.gui.simulation_tabs import SimulationTabsMixin
@@ -114,6 +114,7 @@ class ProjectGui(
         self._initialize_ble_dashboard()
         self.firmware_project = tk.StringVar()
         self.serial_port = tk.StringVar()
+        self.robot_monitor_window = None
         self.status = tk.StringVar(value="Ready")
 
         self.firmware_projects: dict[str, FirmwareProject] = {}
@@ -126,6 +127,10 @@ class ProjectGui(
         window.rowconfigure(0, weight=1)
 
         self._build_header()
+        self.main_panes = tk.PanedWindow(
+            self, orient="vertical", sashwidth=8, sashrelief="raised", borderwidth=0,
+        )
+        self.main_panes.grid(row=1, column=0, sticky="nsew")
         self._build_notebook()
         self.notebook.select(self.tabs["info"])
         self._build_activity_panel()
@@ -165,9 +170,10 @@ class ProjectGui(
 
     def _build_activity_panel(self) -> None:
         """Build the shared process log and stop controls."""
-        panel = ttk.Frame(self, style="Card.TFrame", padding=(10, 8))
-        panel.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        panel = ttk.Frame(self.main_panes, style="Card.TFrame", padding=(10, 8))
+        self.main_panes.add(panel, minsize=105, stretch="never")
         panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(1, weight=1)
 
         heading = ttk.Frame(panel, style="Card.TFrame")
         heading.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
@@ -178,6 +184,9 @@ class ProjectGui(
         ttk.Button(heading, text="Clear", command=self._clear_log).grid(
             row=0, column=1, padx=(8, 0)
         )
+        ttk.Button(heading, text="Open logs", command=self._open_activity_logs).grid(
+            row=0, column=2, padx=(8, 0)
+        )
         self.stop_button = ttk.Button(
             heading,
             text="Stop active program",
@@ -185,11 +194,11 @@ class ProjectGui(
             command=self.stop_program,
             state="disabled",
         )
-        self.stop_button.grid(row=0, column=2, padx=(8, 0))
+        self.stop_button.grid(row=0, column=3, padx=(8, 0))
 
         self.log = tk.Text(
             panel,
-            height=4,
+            height=12,
             wrap="word",
             state="disabled",
             bg=CONSOLE,
@@ -202,7 +211,7 @@ class ProjectGui(
         )
         scrollbar = ttk.Scrollbar(panel, orient="vertical", command=self.log.yview)
         self.log.configure(yscrollcommand=scrollbar.set)
-        self.log.grid(row=1, column=0, sticky="ew")
+        self.log.grid(row=1, column=0, sticky="nsew")
         scrollbar.grid(row=1, column=1, sticky="ns")
         self._append_log("AURORA Control Center ready.\n")
         if self.session.preference_error:
@@ -309,16 +318,26 @@ class ProjectGui(
         )
         firmware = self.firmware_projects.get(self.firmware_project.get())
         firmware_ready = firmware is not None and resolve_firmware_tool(firmware) is not None
-        port_ready = bool(self.serial_port.get().strip())
-        self.build_button.configure(state="disabled" if running or not firmware_ready else "normal")
+        port = self.serial_port.get().strip()
+        firmware_busy = self._ble_handoff_pending or any(
+            item.key != ROBOT_MONITOR_KEY for item in active_processes
+        )
+        monitor_uses_port = any(
+            item.key == ROBOT_MONITOR_KEY and item.usb_port.casefold() == port.casefold()
+            for item in active_processes
+        )
+        self.build_button.configure(state="disabled" if firmware_busy or not firmware_ready else "normal")
         self.flash_button.configure(
-            state="disabled" if running or not firmware_ready or not port_ready else "normal"
+            state="disabled" if firmware_busy or monitor_uses_port or not firmware_ready or not port else "normal"
         )
-        self.monitor_button.configure(
-            state="disabled" if running or not port_ready else "normal"
-        )
+        self._update_robot_monitor_controls(active_processes)
         ble_monitor_running = self.ble_reader is not None and self.ble_reader.thread.is_alive()
-        self.stop_button.configure(state="normal" if running or ble_monitor_running else "disabled")
+        stop_text = "Stop all programs" if len(active_processes) > 1 else "Stop active program"
+        if not active_processes and ble_monitor_running:
+            stop_text = "Stop BLE monitor"
+        self.stop_button.configure(
+            text=stop_text, state="normal" if running or ble_monitor_running else "disabled",
+        )
         self._update_cup_controls()
         self.workflow.update_controls()
         if hasattr(self, "control_readiness"):
@@ -368,14 +387,25 @@ class ProjectGui(
 
     def _append_log(self, value: str) -> None:
         """Append portable output while keeping the Activity log bounded."""
+        follow_tail = self.log.yview()[1] >= 0.999
         cleaned = value.replace(str(REPOSITORY_ROOT), ".")
         self.log.configure(state="normal")
         self.log.insert("end", cleaned)
         line_count = int(self.log.index("end-1c").split(".")[0])
         if line_count > 2000:
             self.log.delete("1.0", f"{line_count - 1800}.0")
-        self.log.see("end")
+        if follow_tail:
+            self.log.see("end")
         self.log.configure(state="disabled")
+
+    def _open_activity_logs(self) -> None:
+        path = REPOSITORY_ROOT / "outputs" / "logs"
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            messagebox.showerror("Could not open logs", str(error))
+            return
+        self._open_existing(path)
 
     def _clear_log(self) -> None:
         """Remove all text from the Activity log."""

@@ -217,12 +217,14 @@ static void handle_servo_command(uint32_t id, const uint8_t* data, uint8_t size)
     for (size_t index = THUMB_CONFIG_INDEX; index <= PINKY_CONFIG_INDEX; ++index) {
       ESP_ERROR_CHECK_WITHOUT_ABORT(servo_stop_motion(&s_servo_configs[index]));
     }
+    ESP_LOGI(TAG, "Received CAN 0x%03" PRIX32 ": finger STOP handled", id);
     return;
   }
   for (size_t index = 0; index < LIMB_ARR_LEN(s_hand_commands); ++index) {
     const servo_config_t* servo = &s_servo_configs[index];
     if (id == s_hand_commands[index].stop_id) {
       ESP_ERROR_CHECK_WITHOUT_ABORT(servo_stop_motion(servo));
+      ESP_LOGI(TAG, "Received CAN 0x%03" PRIX32 ": %s STOP handled", id, servo->name);
       return;
     }
     if (id != s_hand_commands[index].move_id) {
@@ -238,6 +240,8 @@ static void handle_servo_command(uint32_t id, const uint8_t* data, uint8_t size)
       ESP_LOGW(TAG, "Invalid %s angle or speed", servo->name);
       return;
     }
+    ESP_LOGI(TAG, "Received CAN 0x%03" PRIX32 ": %s target %.2f deg at %.2f deg/s",
+             id, servo->name, angle, velocity.dps);
     servo_move_to_angle_with_speed(servo, angle, velocity);
     return;
   }
@@ -274,20 +278,6 @@ void app_main() {
 #endif
   // vTaskDelay(pdMS_TO_TICKS(1000));
 
-#if CONFIG_IMU_ENABLED
-  {
-    ESP_LOGI(TAG, "Initializing IMUs...");
-    ImuConfig imu_config = IMU_CONFIG_DEFAULT();
-    imu_config.sda_pin = IMU_SDA_GPIO;
-    imu_config.scl_pin = IMU_SCL_GPIO;
-    ESP_ERROR_CHECK_WITHOUT_ABORT(imu_init(&imu_config));
-    if (!imu_is_present()) {
-      ESP_LOGW(TAG, "IMU isn't present");
-      abort();
-    }
-  }
-#endif
-
   // Initialize rotary encoder
   // ESP_LOGI(TAG, "Initializing rotary encoder...");
   // rotary_encoder_init();
@@ -299,7 +289,13 @@ void app_main() {
 
   // init CAN CX---------------
   {
-    esp_err_t err = can_init(CAN_TX_PIN, CAN_RX_PIN, CAN_BAUDRATE, NULL);
+    const CanMsgFilter filter = {
+        .id = CAN_RECIPIENT_ROBOT_WRIST,
+        .ignore_mask = create_filter_mask(CAN_MESSAGE_TYPE_FILTER_ANY,
+                                          CAN_RECIPIENT_FILTER_EXACT,
+                                          CAN_GENERIC_FILTER_ANY),
+    };
+    esp_err_t err = can_init(CAN_TX_PIN, CAN_RX_PIN, CAN_BAUDRATE, &filter);
     if (err) {
       ESP_LOGE(TAG, "Couldn't start can driver: %s", esp_err_to_name(err));
       abort();
@@ -320,19 +316,6 @@ void app_main() {
         ESP_LOGE(TAG, "CAN test failed: %s", esp_err_to_name(err));
     }
   }*/
-#if CONFIG_IMU_ENABLED
-  {
-    BaseType_t err =
-        xTaskCreate(imu_task, "imu_task", 1024 * 2 * 2, NULL, 5, NULL);
-    if (err != pdPASS) {
-      ESP_LOGE(TAG, "Failed to create imu task, err code: %ld", (long)err);
-      can_deinit();
-      imu_deinit();
-      abort();
-    }
-  }
-#endif
-
 #if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
   {
     BaseType_t err = xTaskCreate(reenable_can_task, "reenable_can_task",
@@ -352,4 +335,23 @@ void app_main() {
       abort();
     }
   }
+
+#if CONFIG_IMU_ENABLED
+  ImuConfig imu_config = IMU_CONFIG_DEFAULT();
+  imu_config.sda_pin = IMU_SDA_GPIO;
+  imu_config.scl_pin = IMU_SCL_GPIO;
+  const esp_err_t imu_error = imu_init(&imu_config);
+  if (imu_error != ESP_OK) {
+    ESP_LOGW(TAG, "Hand IMU unavailable (%s). CAN servo control is ready.",
+             esp_err_to_name(imu_error));
+  } else if (!imu_is_present()) {
+    ESP_LOGW(TAG, "Hand IMU not detected. CAN servo control is ready.");
+    imu_deinit();
+  } else if (xTaskCreate(imu_task, "imu_task", 1024 * 2 * 2, NULL, 5, NULL) != pdPASS) {
+    ESP_LOGE(TAG, "Could not start hand IMU telemetry. CAN servo control is ready.");
+    imu_deinit();
+  }
+#else
+  ESP_LOGI(TAG, "Hand IMU disabled. CAN servo control is ready.");
+#endif
 }

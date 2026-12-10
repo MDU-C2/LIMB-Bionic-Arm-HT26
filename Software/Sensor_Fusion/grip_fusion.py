@@ -7,8 +7,10 @@ import json
 import math
 import subprocess
 import sys
+import tempfile
 from collections import deque
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -228,6 +230,84 @@ def inspect(args):
         writer.writerow((frame.time_s, *frame.values, int(ready), phase_at(intervals, frame.time_s)))
 
 
+@lru_cache(maxsize=1)
+def _lstm_class():
+    """Load PyTorch only when constructing a model."""
+    import torch.nn as nn
+
+    class SimpleLSTM(nn.Module):
+        def __init__(self, input_dim, hidden_dim, num_classes, dropout=0.5):
+            super().__init__()
+            self.lstm = nn.LSTM(input_size=input_dim, hidden_size=hidden_dim, batch_first=True)
+            self.dropout = nn.Dropout(dropout)
+            self.fc = nn.Linear(hidden_dim, num_classes)
+
+        def forward(self, x):
+            _, (h_n, _) = self.lstm(x)
+            h = self.dropout(h_n[-1])
+            return self.fc(h)
+
+    return SimpleLSTM
+
+
+def get_simple_lstm(input_dim, hidden_dim=32, num_classes=2, dropout=0.5):
+    return _lstm_class()(input_dim=input_dim, hidden_dim=hidden_dim, num_classes=num_classes, dropout=dropout)
+
+
+def train_epoch(model, loader, criterion, optimizer, device):
+    """
+    Train the model for one epoch.
+
+    Args:
+        model: The model to train.
+        loader: The data loader.
+        criterion: The loss function.
+        optimizer: The optimizer.
+        device: The device to train on.
+
+    Returns:
+        Tuple of (mean loss, accuracy)
+    """
+    model.train()
+    total_loss, correct = 0, 0
+    for xb, yb in loader:
+        xb, yb = xb.to(device), yb.to(device)
+        optimizer.zero_grad()
+        logits = model(xb)
+        loss = criterion(logits, yb)
+        loss.backward()
+        optimizer.step()
+        total_loss += loss.item() * len(xb)
+        correct += (logits.argmax(1) == yb).sum().item()
+    return total_loss / len(loader.dataset), correct / len(loader.dataset)
+
+
+def eval_model(model, loader, criterion, device):
+    """
+    Evaluate the model for one epoch.
+
+    Args:
+        model: The model to evaluate.
+        loader: The data loader.
+        criterion: The loss function.
+        device: The device to evaluate on.
+
+    Returns:
+        Tuple of (mean loss, accuracy)
+    """
+    import torch
+
+    model.eval()
+    total_loss, correct = 0, 0
+    with torch.no_grad():
+        for xb, yb in loader:
+            xb, yb = xb.to(device), yb.to(device)
+            logits = model(xb)
+            total_loss += criterion(logits, yb).item() * len(xb)
+            correct += (logits.argmax(1) == yb).sum().item()
+    return total_loss / len(loader.dataset), correct / len(loader.dataset)
+
+
 def _report(model, loader, device, split):
     import torch
 
@@ -243,34 +323,42 @@ def _report(model, loader, device, split):
         print(f"{split} {phase}: support={support[index]} recall={recall} row={matrix[index].tolist()}")
 
 
-def train(args):
-    import torch
-    from torch import nn
-    from torch.utils.data import DataLoader
-
-    from .datasets import EMGSequenceDataset
-    from .models import SimpleLSTM
-    from .training import eval_model, train_epoch
-
-    config = GripConfig(args.step_ms, args.steps, args.camera_age_ms)
-    if args.epochs < 1:
-        raise ValueError("Epochs must be positive.")
-    if args.output.exists():
-        raise ValueError(f"Checkpoint already exists: {args.output}")
-    splits = {name: ([], []) for name in ("train", "val", "test")}
+def _labelled_splits(args, config, selected):
+    splits = {name: ([], []) for name in selected}
     seen = set()
-    for entry in load_manifest(args.manifest):
+    for entry in load_manifest(args.manifest, allow_empty_intervals=True):
+        if not entry.intervals:
+            print(f"Skipping unlabelled trial {entry.subject}/{entry.trial}.")
+            continue
         recording = load_trial(entry.subject, entry.trial, processed_root=args.processed_root)
         path = recording.events_path.resolve()
         if path in seen:
             raise ValueError(f"Trial appears more than once in the grip manifest: {path.parent.name}")
         seen.add(path)
+        if entry.split not in splits:
+            continue
         sequences, labels = _trial_sequences(recording, entry.intervals, config)
         if not labels:
             raise ValueError(f"{entry.subject}/{entry.trial} has no labelled complete grip sequences.")
         splits[entry.split][0].extend(sequences)
         splits[entry.split][1].extend(labels)
         print(f"{entry.split} {entry.subject}/{entry.trial}: {len(labels)} sequences")
+    return splits
+
+
+def train(args):
+    import torch
+    from torch import nn
+    from torch.utils.data import DataLoader, TensorDataset
+
+
+    config = GripConfig(args.step_ms, args.steps, args.camera_age_ms)
+    if args.epochs < 1:
+        raise ValueError("Epochs must be positive.")
+    if args.output.exists() and not args.replace:
+        raise ValueError(f"Checkpoint already exists: {args.output}")
+    selected = ("train", "val") if args.skip_test else ("train", "val", "test")
+    splits = _labelled_splits(args, config, selected)
 
     if set(splits["train"][1]) != set(range(len(PHASES))):
         raise ValueError("Training sequences must cover all four grip phases. Check inspect and the manifest.")
@@ -280,13 +368,15 @@ def train(args):
     scale[scale == 0] = 1
     torch.manual_seed(args.seed)
     loaders = {
-        split: DataLoader(EMGSequenceDataset((np.asarray(x) - mean) / scale, y),
-                          batch_size=64, shuffle=split == "train")
+        split: DataLoader(
+            TensorDataset(torch.from_numpy((np.asarray(x) - mean) / scale), torch.tensor(y, dtype=torch.long)),
+            batch_size=64, shuffle=split == "train",
+        )
         for split, (x, y) in splits.items() if y
     }
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = SimpleLSTM(len(FEATURES), hidden_dim=32, num_classes=len(PHASES)).to(device)
+    model = get_simple_lstm(len(FEATURES), hidden_dim=32, num_classes=len(PHASES)).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
     criterion = nn.CrossEntropyLoss()
     for epoch in range(1, args.epochs + 1):
@@ -301,16 +391,23 @@ def train(args):
             _report(model, loaders[split], device, split)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("xb") as checkpoint:
-        torch.save({
-            "version": 1,
-            "config": asdict(config),
-            "features": FEATURES,
-            "phases": PHASES,
-            "mean": mean.tolist(),
-            "scale": scale.tolist(),
-            "weights": model.state_dict(),
-        }, checkpoint)
+    checkpoint = {
+        "version": 1,
+        "config": asdict(config),
+        "features": FEATURES,
+        "phases": PHASES,
+        "mean": mean.tolist(),
+        "scale": scale.tolist(),
+        "weights": model.state_dict(),
+    }
+    if args.replace:
+        with tempfile.TemporaryDirectory(dir=args.output.parent) as directory:
+            pending = Path(directory) / args.output.name
+            torch.save(checkpoint, pending)
+            pending.replace(args.output)
+    else:
+        with args.output.open("xb") as stream:
+            torch.save(checkpoint, stream)
     print(f"Saved {args.output}")
 
 
@@ -320,15 +417,13 @@ class GripPredictor:
     def __init__(self, checkpoint: Path):
         import torch
 
-        from .models import SimpleLSTM
-
         saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
         if saved["version"] != 1 or saved["features"] != FEATURES or saved["phases"] != PHASES:
             raise ValueError("Incompatible grip checkpoint.")
         self.config = GripConfig(**saved["config"])
         self.mean = np.asarray(saved["mean"], dtype=np.float32)
         self.scale = np.asarray(saved["scale"], dtype=np.float32)
-        self.model = SimpleLSTM(len(FEATURES), hidden_dim=32, num_classes=len(PHASES))
+        self.model = get_simple_lstm(len(FEATURES), hidden_dim=32, num_classes=len(PHASES))
         self.model.load_state_dict(saved["weights"])
         self.model.eval()
         self.reset()
@@ -347,6 +442,24 @@ class GripPredictor:
             probabilities = self.model(tensor).softmax(dim=1)[0]
             confidence, index = probabilities.max(dim=0)
         return PHASES[index.item()], confidence.item()
+
+
+def evaluate(args):
+    import torch
+    from torch.utils.data import DataLoader, TensorDataset
+
+
+    predictor = GripPredictor(args.model)
+    sequences, labels = _labelled_splits(args, predictor.config, (args.split,))[args.split]
+    if not labels:
+        raise ValueError(f"No {args.split} trials with labelled sequences in the manifest.")
+    values = (np.asarray(sequences) - predictor.mean) / predictor.scale
+    dataset = TensorDataset(torch.from_numpy(values), torch.tensor(labels, dtype=torch.long))
+    loader = DataLoader(dataset, batch_size=64)
+    device = torch.device("cpu")
+    loss, accuracy = eval_model(predictor.model, loader, torch.nn.CrossEntropyLoss(), device)
+    print(f"{args.split} loss={loss:.4f} accuracy={accuracy:.3f}")
+    _report(predictor.model, loader, device, args.split)
 
 
 def _predictions(events, predictor, intervals):
@@ -384,7 +497,7 @@ def _preview_predictions(args):
     # Keep PyTorch and Matplotlib in separate processes on Windows, where
     # their native libraries can load conflicting OpenMP runtimes.
     command = [
-        sys.executable, "-m", "Software.Sensor_Fusion.main", "grip", "replay",
+        sys.executable, str(Path(__file__).with_name("main.py").resolve()), "grip", "replay",
         args.subject, args.trial, "--model", str(args.model),
     ]
     if args.processed_root is not None:
@@ -459,7 +572,7 @@ def preview(args):
             phase_axis.hlines(
                 PHASES.index(interval.phase), interval.start_s, interval.end_s,
                 color="0.35", linestyle="--", linewidth=2,
-                label="Reviewed label" if index == 0 else None,
+                label=getattr(args, "reference_label", "Reviewed label") if index == 0 else None,
             )
         if args.model:
             predictions = _preview_predictions(args)
@@ -473,7 +586,9 @@ def preview(args):
             if not any(row["prediction"] for row in predictions):
                 phase_axis.text(0.02, 0.9, "No complete prediction sequence", transform=phase_axis.transAxes)
         else:
-            phase_axis.text(0.02, 0.9, "Provide --model to plot LSTM predictions", transform=phase_axis.transAxes)
+            note = getattr(args, "phase_note", "Provide --model to plot LSTM predictions")
+            if note:
+                phase_axis.text(0.02, 0.9, note, transform=phase_axis.transAxes)
         if intervals or args.model:
             phase_axis.legend(loc="upper right")
         phase_axis.set_yticks(range(len(PHASES)), [f"{i} {phase}" for i, phase in enumerate(PHASES)])
@@ -489,6 +604,13 @@ def preview(args):
                 figure.savefig(stream, format="png", dpi=150)
             print(f"Saved {args.output}")
         else:
+            from matplotlib.widgets import MultiCursor
+
+            axes = (emg_axis, activity_axis, curl_axis, velocity_axis, phase_axis)
+            for axis in axes:
+                axis.format_coord = lambda time_s, value: f"t = {time_s:.3f} s   y = {value:.2f}"
+            cursor = MultiCursor(figure.canvas, axes, color="0.35", lw=0.8)
             plt.show()
+            cursor.disconnect()
     finally:
         plt.close(figure)

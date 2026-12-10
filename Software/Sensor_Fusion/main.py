@@ -1,146 +1,23 @@
-"""
-EMG LSTM Pipeline - Main CLI Entry Point
-
-Usage:
-    python -m Software.Sensor_Fusion.main train --dataset <path> [options]
-"""
-
+"""Command-line entry point for AURORA sensor fusion."""
 import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
 from pathlib import Path
 
+ENTRY_POINT = Path(__file__).resolve()
+REPO_ROOT = ENTRY_POINT.parents[2]
+GRIP_MANIFEST = ENTRY_POINT.with_name("grip_labels.json")
+GRIP_MODEL = ENTRY_POINT.with_name("Trained_LSTM.pt")
+GRIP_PREVIEWS = REPO_ROOT / "outputs" / "grip_fusion_preview"
 
-def train_command(args):
-    """Train LSTM model for EMG gesture classification."""
-    import numpy as np
-    import torch
-    import torch.nn as nn
-    import torch.optim as optim
-    from torch.utils.data import DataLoader
-
-    from .datasets import EMGSequenceDataset, load_standardize_splits
-    from .models import get_simple_lstm
-    from .training import train_epoch, eval_model
-
-    # Resolve dataset path relative to script location if needed
-    import os
-    if not os.path.isabs(args.dataset) and not os.path.exists(args.dataset):
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        dataset_path = os.path.join(script_dir, args.dataset)
-        if os.path.exists(dataset_path):
-            args.dataset = dataset_path
-    
-    npz_path = args.dataset
-    
-    # Device to train on
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    print(f'Using device: {device}')
-
-    # Load the dataset and create data loaders
-    (X_train, y_train), (X_val, y_val), (X_test, y_test) = load_standardize_splits(npz_path)
-    train_ds = EMGSequenceDataset(X_train, y_train)
-    val_ds = EMGSequenceDataset(X_val, y_val)
-    test_ds = EMGSequenceDataset(X_test, y_test)
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True)
-    val_loader = DataLoader(val_ds, batch_size=128)
-    test_loader = DataLoader(test_ds, batch_size=128)
-
-    # Get the number of features and classes
-    n_features = X_train.shape[2]
-    n_classes = int(np.max(y_train)) + 1
-    model = get_simple_lstm(
-        input_dim=n_features,
-        hidden_dim=args.hidden_dim,
-        num_classes=n_classes,
-        dropout=0.5
-    ).to(device)
-
-    # Create the loss function and optimizer
-    criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.parameters(), lr=args.lr)
-
-    print(f"\nTraining configuration:")
-    print(f"  Dataset: {npz_path}")
-    print(f"  Epochs: {args.epochs}")
-    print(f"  Batch size: {args.batch_size}")
-    print(f"  Hidden dim: {args.hidden_dim}")
-    print(f"  Learning rate: {args.lr}")
-    print(f"  Features per window: {n_features}")
-    print(f"  Number of classes: {n_classes}")
-    print()
-
-    # Train the model
-    for epoch in range(1, args.epochs + 1):
-        tr_loss, tr_acc = train_epoch(model, train_loader, criterion, optimizer, device)
-        val_loss, val_acc = eval_model(model, val_loader, criterion, device)
-        print(f"Epoch {epoch}: Train acc={tr_acc:.3f} loss={tr_loss:.4f} | Val acc={val_acc:.3f} loss={val_loss:.4f}")
-
-    # Evaluate the model on the test set
-    test_loss, test_acc = eval_model(model, test_loader, criterion, device)
-    print(f"\nTest Accuracy: {test_acc*100:.2f}% | Test Loss: {test_loss:.4f}")
-
-    # Quick inference demo
-    model.eval()
-    idxs = np.random.choice(len(test_ds), size=5, replace=False)
-    X_demo = torch.tensor(X_test[idxs], dtype=torch.float32).to(device)
-    y_demo = y_test[idxs]
-
-    # Make predictions
-    with torch.no_grad():
-        pred_logits = model(X_demo)
-        preds = pred_logits.argmax(1).cpu().numpy()
-
-    # Print the predictions
-    label_names = {0: 'Hand_Open', 1: 'Hand_Close'}
-    print("\nInference Demo:")
-    for i in range(len(idxs)):
-        t = label_names.get(y_demo[i], str(y_demo[i]))
-        p = label_names.get(preds[i], str(preds[i]))
-        print(f"  Sample {i+1}: True={t}, Pred={p}")
-    
-    # Save model, scaler, and config
-    import json
-    import pickle
-    from datetime import datetime
-    from sklearn.preprocessing import StandardScaler
-    
-    # Create checkpoints directory
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    checkpoints_dir = os.path.join(script_dir, "checkpoints")
-    os.makedirs(checkpoints_dir, exist_ok=True)
-    
-    # Generate timestamp for this training run
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    
-    # Save model
-    model_path = os.path.join(checkpoints_dir, f"model_{timestamp}.pt")
-    torch.save(model.state_dict(), model_path)
-    print(f"\nModel saved to: {model_path}")
-    
-    # Load full dataset to fit scaler (needed for inference)
-    data = np.load(npz_path)
-    X_full = data['X']
-    scaler = StandardScaler()
-    scaler.fit(X_full.reshape(-1, X_full.shape[2]))
-    
-    # Save scaler
-    scaler_path = os.path.join(checkpoints_dir, f"scaler_{timestamp}.pkl")
-    with open(scaler_path, 'wb') as f:
-        pickle.dump(scaler, f)
-    print(f"Scaler saved to: {scaler_path}")
-    
-    # Save model config
-    config = {
-        'input_dim': n_features,
-        'hidden_dim': args.hidden_dim,
-        'num_classes': n_classes,
-        'dropout': 0.5,
-        'seq_length': X_train.shape[1]  # sequence length
-    }
-    config_path = os.path.join(checkpoints_dir, f"config_{timestamp}.json")
-    with open(config_path, 'w') as f:
-        json.dump(config, f, indent=2)
-    print(f"Config saved to: {config_path}")
-    
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(REPO_ROOT))
+    __package__ = "Software.Sensor_Fusion"
 
 
 def add_grip_commands(subparsers):
@@ -152,9 +29,11 @@ def add_grip_commands(subparsers):
     train = commands.add_parser("train", help="Train from reviewed intervals in a grip manifest")
     replay = commands.add_parser("replay", help="Print predictions for a recorded trial as CSV")
     preview = commands.add_parser("preview", help="Plot raw EMG, processed features and grip phases")
-    for command in (inspect, train, replay, preview):
+    evaluate = commands.add_parser("evaluate", help="Evaluate a saved model on val or test trials")
+    menu = commands.add_parser("menu", help="Open the interactive GRIP terminal menu")
+    for command in (inspect, train, replay, preview, evaluate, menu):
         command.add_argument("--processed-root", type=Path)
-        command.add_argument("--manifest", type=Path, required=command is train)
+        command.add_argument("--manifest", type=Path, required=command in (train, evaluate))
     for command in (inspect, replay, preview):
         command.add_argument("subject")
         command.add_argument("trial")
@@ -165,6 +44,12 @@ def add_grip_commands(subparsers):
     train.add_argument("--output", type=Path, required=True)
     train.add_argument("--epochs", type=int, default=20)
     train.add_argument("--seed", type=int, default=42)
+    train.add_argument("--skip-test", action="store_true", help="Leave the test split for a separate evaluation")
+    train.add_argument("--replace", action="store_true", help="Replace the checkpoint after successful training")
+    evaluate.add_argument("--model", type=Path, required=True)
+    evaluate.add_argument("--split", choices=("val", "test"), required=True)
+    menu.set_defaults(manifest=GRIP_MANIFEST)
+    menu.add_argument("--model", type=Path, default=GRIP_MODEL)
     replay.add_argument("--model", type=Path, required=True)
     preview.add_argument("--model", type=Path, help="Trained checkpoint for the prediction plot")
     preview.add_argument("--recordings-root", type=Path,
@@ -174,63 +59,113 @@ def add_grip_commands(subparsers):
     train.set_defaults(run_grip=grip_fusion.train)
     replay.set_defaults(run_grip=grip_fusion.replay)
     preview.set_defaults(run_grip=grip_fusion.preview)
+    evaluate.set_defaults(run_grip=grip_fusion.evaluate)
+    menu.set_defaults(run_grip=grip_menu)
 
 
-def main():
-    parser = argparse.ArgumentParser(
-        description="AURORA sensor fusion and legacy EMG training",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  # Train with default settings
-  python -m Software.Sensor_Fusion.main train
+def _training_python():
+    if importlib.util.find_spec("torch") is not None or os.name != "nt":
+        return sys.executable, None
 
-  # Train with custom parameters
-  python -m Software.Sensor_Fusion.main train --dataset data/processed_data/emg_sequences_all.npz --epochs 20 --batch-size 64
-                """
-    )
-    
-    subparsers = parser.add_subparsers(dest='command', help='Available commands')
-    
-    # Train command
-    train_parser = subparsers.add_parser('train', help='Train LSTM model')
-    train_parser.add_argument(
-        '--dataset',
-        type=str,
-        default='data/processed_data/emg_sequences_all.npz',
-        help='Path to the NPZ dataset file (default: data/processed_data/emg_sequences_all.npz)'
-    )
-    train_parser.add_argument(
-        '--epochs',
-        type=int,
-        default=5,
-        help='Number of training epochs (default: 5)'
-    )
-    train_parser.add_argument(
-        '--batch-size',
-        type=int,
-        default=64,
-        help='Batch size for training (default: 64)'
-    )
-    train_parser.add_argument(
-        '--hidden-dim',
-        type=int,
-        default=32,
-        help='Hidden dimension for LSTM (default: 32)'
-    )
-    train_parser.add_argument(
-        '--lr',
-        type=float,
-        default=1e-3,
-        help='Learning rate (default: 1e-3)'
-    )
-    
+    runtime_file = REPO_ROOT / ".aurora" / "runtime.json"
+    if runtime_file.is_file():
+        prefix = Path(json.loads(runtime_file.read_text(encoding="utf-8-sig"))["prefix"])
+    else:
+        runtime_root = os.environ.get("AURORA_RUNTIME_ROOT")
+        if not runtime_root:
+            local = os.environ.get("LOCALAPPDATA")
+            if not local:
+                return sys.executable, None
+            runtime_root = Path(local) / "aurora"
+        clone_hash = hashlib.sha256(str(REPO_ROOT).encode("utf-8")).hexdigest()[:16].upper()
+        prefix = Path(runtime_root) / clone_hash / "env"
+    python = prefix / "python.exe"
+    if not python.is_file():
+        return sys.executable, None
+
+    env = os.environ.copy()
+    native_paths = (prefix, prefix / "Library" / "bin", prefix / "Scripts")
+    env["PATH"] = os.pathsep.join([*map(str, native_paths), env.get("PATH", "")])
+    return str(python), env
+
+
+def grip_menu(args):
+    from .grip_fusion import load_manifest
+
+    common = ["--manifest", str(args.manifest)]
+    if args.processed_root is not None:
+        common.extend(("--processed-root", str(args.processed_root)))
+    model = str(args.model)
+    while True:
+        print(
+            "\n======================================"
+            "\n AURORA SENSOR FUSION - GRIP (LSTM)"
+            "\n======================================"
+            "\n1. Train model"
+            "\n2. Validate saved model"
+            "\n3. Test saved model"
+            "\n4. Save grip preview"
+            "\n0. Exit"
+        )
+        try:
+            choice = input("Select mode: ").strip()
+            if choice == "0":
+                return
+            if choice == "1":
+                epochs = input("Number of epochs (Enter to return): ").strip()
+                if not epochs:
+                    continue
+                if not epochs.isascii() or not epochs.isdecimal() or not epochs.strip("0"):
+                    print("Enter a positive whole number of epochs.")
+                    continue
+                command = ["train", "--output", model, "--epochs", epochs, "--skip-test", "--replace"]
+            elif choice in ("2", "3"):
+                if not args.model.is_file():
+                    print("Train a model first.")
+                    continue
+                split = "val" if choice == "2" else "test"
+                command = ["evaluate", "--split", split, "--model", model]
+            elif choice == "4":
+                trials = load_manifest(args.manifest, allow_empty_intervals=True)
+                for index, entry in enumerate(trials, start=1):
+                    status = entry.split if entry.intervals else f"{entry.split}, unlabelled"
+                    print(f"{index}. {entry.subject}/{entry.trial} ({status})")
+                selection = input("Select trial (Enter to return): ").strip()
+                if not selection:
+                    continue
+                if not selection.isdecimal() or not 1 <= int(selection) <= len(trials):
+                    print("Select a trial number from the list.")
+                    continue
+                entry = trials[int(selection) - 1]
+                timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+                output = GRIP_PREVIEWS / f"{entry.subject}-{entry.trial}-{timestamp}.png"
+                command = ["preview", entry.subject, entry.trial, "--output", str(output)]
+                if args.model.is_file():
+                    command.extend(("--model", model))
+            else:
+                print("Choose 0–4.")
+                continue
+            needs_model = choice != "4" or args.model.is_file()
+            python, env = _training_python() if needs_model else (sys.executable, None)
+            if python != sys.executable:
+                print(f"Using AURORA Python: {python}", flush=True)
+            subprocess.run([python, str(ENTRY_POINT), "grip", *command, *common],
+                           env=env, check=False)
+        except EOFError:
+            return
+        except KeyboardInterrupt:
+            print("\nCancelled.")
+            return
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="AURORA sensor fusion")
+    subparsers = parser.add_subparsers(dest="command", help="Available commands")
+
     add_grip_commands(subparsers)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     
-    if args.command == 'train':
-        train_command(args)
-    elif args.command == "grip":
+    if args.command == "grip":
         try:
             args.run_grip(args)
         except (OSError, ValueError, KeyError, TypeError) as error:
@@ -246,4 +181,4 @@ Examples:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:] or ["grip", "menu"])

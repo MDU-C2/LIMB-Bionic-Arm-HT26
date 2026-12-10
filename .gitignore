@@ -26,6 +26,7 @@ firmware/**/sdkconfig.old
 firmware/**/sdkconfig.*-*
 #Generate output files
 outputs/
+/Software/Sensor_Fusion/Trained_LSTM.pt
 
 # =====================================
 # ESP-IDF generated files

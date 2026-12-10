@@ -1,5 +1,10 @@
 ﻿# Hand phase classification
 
+Start in `main.py` for the terminal menu, `load_preprocessed.py` for the shared
+recording reader, and `grip_fusion.py` for the full GRIP workflow. A future
+trajectory-fusion module can use the same recording reader and command-line
+entry point.
+
 Read AURORA preprocessing exports from the repository root:
 
 ```powershell
@@ -9,6 +14,29 @@ python Software/Sensor_Fusion/load_preprocessed.py S100 T024
 The loader reads `outputs/processed/<subject>/<trial>/fusion_events.jsonl`.
 Recording and signal processing are handled elsewhere in AURORA.
 
+## Terminal menu
+
+From `Software/`, run `python Sensor_Fusion/main.py`. From the repository
+root, run `python -m Software.Sensor_Fusion.main grip menu`.
+
+The menu uses the split and labels in `grip_labels.json` and stores
+the current model in `Software/Sensor_Fusion/Trained_LSTM.pt`. Enter the number
+of epochs when starting training. A successful run replaces the current model.
+Validation runs during training. The test option evaluates the saved model
+separately.
+
+For preview, pick a trial from the numbered list. The PNG is saved under
+`outputs/grip_fusion_preview/`. The `--manifest` and `--model` options can
+override the menu defaults.
+
+The equivalent direct commands are:
+
+```powershell
+python -m Software.Sensor_Fusion.main grip train --manifest path/to/manifest.json --output Software/Sensor_Fusion/Trained_LSTM.pt --skip-test
+python -m Software.Sensor_Fusion.main grip evaluate --manifest path/to/manifest.json --model Software/Sensor_Fusion/Trained_LSTM.pt --split val
+python -m Software.Sensor_Fusion.main grip evaluate --manifest path/to/manifest.json --model Software/Sensor_Fusion/Trained_LSTM.pt --split test
+```
+
 ## Inspect, train and replay
 
 Run these commands from the repository root in the AURORA Python environment.
@@ -17,8 +45,8 @@ Training and replay use the dependencies in `requirements-training.txt`.
 ```powershell
 python -m Software.Sensor_Fusion.main grip inspect S100 T024
 python -m Software.Sensor_Fusion.main grip inspect S100 T024 --manifest grip_labels.json
-python -m Software.Sensor_Fusion.main grip train --manifest grip_labels.json --output outputs/training/grip.pt
-python -m Software.Sensor_Fusion.main grip replay S100 T024 --model outputs/training/grip.pt --manifest grip_labels.json
+python -m Software.Sensor_Fusion.main grip train --manifest grip_labels.json --output Software/Sensor_Fusion/Trained_LSTM.pt
+python -m Software.Sensor_Fusion.main grip replay S100 T024 --model Software/Sensor_Fusion/Trained_LSTM.pt --manifest grip_labels.json
 ```
 
 `inspect` writes one CSV row per time step with features, sequence readiness and
@@ -31,7 +59,7 @@ measurement is missing. Both commands can be redirected to CSV files for review.
 
 ```powershell
 python -m Software.Sensor_Fusion.main grip preview S100 T024
-python -m Software.Sensor_Fusion.main grip preview S100 T024 --model outputs/training/grip.pt --manifest grip_labels.json --output outputs/grip-preview/T024.png
+python -m Software.Sensor_Fusion.main grip preview S100 T024 --model Software/Sensor_Fusion/Trained_LSTM.pt --manifest grip_labels.json --output outputs/grip-preview/T024.png
 ```
 
 The four panels share seconds from trial start. The top panel overlays the raw
@@ -53,6 +81,10 @@ Create a JSON manifest with a `trials` list. Give each trial its subject, trial
 identifier, split and reviewed intervals. Times are seconds from trial start,
 the same reference as `time_s` in the export. An interval includes its start
 and excludes its end. Leave uncertain periods outside the intervals.
+
+An entry with `"intervals": []` is a draft. It appears in the preview menu
+and is skipped by training and evaluation. Fill in the observed phase
+intervals when the recording has been reviewed.
 
 ```json
 {
@@ -92,5 +124,3 @@ emitted frame when integrating a live source later. Use a fresh builder and
 call `GripPredictor.reset()` for a new trial or a restarted sensor timeline. The
 checkpoint stores the trained weights, scaling fitted on the training data,
 class and feature order, and feature and sequence settings.
-
-The existing `main train` command still accepts legacy EMG NPZ datasets.

@@ -1,0 +1,349 @@
+(footprint "J_Wurth_WR-WTB_68800211622"
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(layer "F.Cu")
+	(descr "2.50 mm “J” Type Vertical Male Shrouded Header, body 7.5x3.8x9.2mm, https://www.we-online.com/en/components/products/datasheet/68800211622?ki")
+	(tags "THT")
+	(property "Reference" "J6"
+		(at 1.25 -3 0)
+		(unlocked yes)
+		(layer "F.SilkS")
+		(uuid "c8dd938a-a614-4ce3-84c2-1806e1a45f2e")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "68800211622"
+		(at 1.25 3.5 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(uuid "f331c74e-2105-4e09-9793-93db681603f8")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" "https://www.we-online.com/en/components/products/datasheet/68800211622?ki"
+		(at 0 3 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "90a0870c-e39f-4b26-8303-fb62a930e264")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" "2.50 mm “J” Type Vertical Male Shrouded Header"
+		(at 0 3 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "c25d44bc-c683-4ef4-8448-694a3361ae58")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Manufacturer" "Wurth Elektronik"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "72a1773b-ff32-4fa2-8df6-4a41e4fc7a78")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Manufacturer URL" "https://www.we-online.com"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "51d21ac3-0ab3-45b9-955e-7c4ad88a9899")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Series" "WR-WTB"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "00ba3595-9673-44aa-b80c-a2d937741a89")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Pins (pcs)" "2"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "af0d5896-3f8a-4a47-b4a1-e34779b48013")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Pitch (mm)" "2.50"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "6542c468-f37e-42d9-b417-713aad7967da")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Gender" "Male"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "7dc1ce91-4fd0-4bd5-b9eb-aa9bdcf66dc8")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Type" "Vertical"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "dda127b5-75bf-4433-b79c-2ff05e3feafc")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Mounting Technology" "THT"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "37fd573e-18e9-432d-9838-8c13e6f4525a")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "IR (A)" "3"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "a70b71b2-2a86-4559-9099-028fb7d9e645")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Working Voltage (V (AC))" "250"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "e0ab2d9e-baa1-458e-8c7e-bd9354119be7")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "PCB/Cable/Panel" "PCB"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "51e1dbdc-0155-4d09-b015-b63ced1225e4")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Contact Resistance (mohm)" "20"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "b7f52a7d-0226-4b29-b6c4-12392f7d38e6")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Tol. R" "max."
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "787396c9-01f7-4fba-9fe1-50207adf1627")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "L (mm)" "7.5"
+		(at 0 0 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "b97c0092-bfef-4cf8-8909-c469e51ad68a")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property ki_fp_filters "*WR-WTB*")
+	(sheetname "/")
+	(sheetfile "revisedShoulder.kicad_sch")
+	(attr through_hole)
+	(duplicate_pad_numbers_are_jumpers no)
+	(fp_line
+		(start -0.75 -2.185)
+		(end 0.75 -2.185)
+		(stroke
+			(width 0.12)
+			(type solid)
+		)
+		(layer "F.SilkS")
+		(uuid "99fad575-2e1e-4bde-9dac-f848d3c96330")
+	)
+	(fp_rect
+		(start -2.61 2.31)
+		(end 5.11 -1.71)
+		(stroke
+			(width 0.12)
+			(type default)
+		)
+		(fill no)
+		(layer "F.SilkS")
+		(uuid "504dc1df-423e-4995-927a-e938c81b55bb")
+	)
+	(fp_rect
+		(start -3 2.7)
+		(end 5.5 -2.1)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(fill no)
+		(layer "F.CrtYd")
+		(uuid "e08934d3-c5a1-4a00-a2ac-878e59b9bc19")
+	)
+	(fp_line
+		(start 0 -0.85)
+		(end -0.5 -1.6)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "4616f65a-90d2-4543-ba53-215b4b5d48d4")
+	)
+	(fp_line
+		(start 0 -0.85)
+		(end 0.5 -1.6)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(layer "F.Fab")
+		(uuid "fdab69b1-ac00-4e1e-a3bd-228f0e0acca4")
+	)
+	(fp_rect
+		(start -2.5 2.2)
+		(end 5 -1.6)
+		(stroke
+			(width 0.1)
+			(type solid)
+		)
+		(fill no)
+		(layer "F.Fab")
+		(uuid "9a5e7d34-a7e4-4eea-beac-cee068060a02")
+	)
+	(fp_text user "${REFERENCE}"
+		(at 1.25 0.3 0)
+		(unlocked yes)
+		(layer "F.Fab")
+		(uuid "ef2ddf88-bcbf-408c-b4db-a92870a7eccf")
+		(effects
+			(font
+				(size 1 1)
+				(thickness 0.15)
+			)
+		)
+	)
+	(pad "1" thru_hole rect
+		(at 0 0 180)
+		(size 1.5 1.5)
+		(drill 1)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(thermal_bridge_angle 45)
+		(uuid "87929118-61ef-4fe1-9e60-2aa7187251fd")
+	)
+	(pad "2" thru_hole circle
+		(at 2.5 0 180)
+		(size 1.5 1.5)
+		(drill 1)
+		(layers "*.Cu" "*.Mask")
+		(remove_unused_layers no)
+		(uuid "d18be432-381b-4de8-a51c-17eecc4f52ee")
+	)
+	(embedded_fonts no)
+	(model "${WE_3DMODEL_DIR}/Connector_THT_Wurth.3dshapes/J_Wurth_WR-WTB_68800211622.step"
+		(offset
+			(xyz 0 0 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+)

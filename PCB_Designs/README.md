@@ -20,6 +20,8 @@ The designs are developed using **KiCad 10** and **National Instrument Multisim/
 
 ### 1. CAN_Transceiver
 
+See the [CAN communication and wiring guide](../Software/CAN/CAN.md) for the wiring diagram, connector pinout and installed wiring tables.
+
 This PCB is a custom CAN transceiver board designed to enable CAN communication between the Jetson AGX Orin and the robotic arm's motor controllers.
 The design is based on the [Waveshare SN65HVD230 CAN Board](https://www.waveshare.com/sn65hvd230-can-board.htm).
 To reduce dependency on external component delivery times, the project group developed a custom version that could be manufactured and assembled in-house.
@@ -41,7 +43,9 @@ The CAN transceiver connected to this module must have its termination resistor 
 
 Incorrect termination may lead to signal reflections, communication errors, and unstable CAN operation.
 ### 2. Shoulder
-**Shoulder:** The design files in [Shoulder](Shoulder/) represent a different revision from the board installed on the robotic arm. CAN bus is mounted onto the card and not a seperate component
+The [Shoulder project](Shoulder/) uses an onboard SN65HVD230 CAN transceiver. The [BOM](Shoulder/BOM_Shoulder.csv) and [Gerber and drill files](Shoulder/Gerber/) were exported from the saved `Shoulder` design.
+
+**Known issue before assembly:** U2's VCC pin and decoupling capacitor C4 are on a net that is disconnected from the 3.3 V rail. The team restored the 3.3 V feed on the assembled board with a post-assembly rework. The exported design still contains the issue. For additional boards, correct the 3.3 V connection in KiCad and regenerate the manufacturing files, or rework each assembled board to feed U2 from 3.3 V. Verify 3.3 V between U2 VCC and GND before testing CAN.
 - **CAN Node:** 2 of 5
 - **CAN Position:** Between Orin (Node 1) and Elbow (Node 3)
 - **CAN Termination:** Not required

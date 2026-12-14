@@ -84,7 +84,7 @@ def main() -> None:
     else:
         print(
             f"Fitting a DMP from {args.source}-preferred angles "
-            "(15 basis functions, one-second rollout)"
+            "(15 basis functions; duration from timestamps when available)"
         )
     requested, dt = load_dmp_trajectory(
         args.path,

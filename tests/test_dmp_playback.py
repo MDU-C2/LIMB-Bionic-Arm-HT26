@@ -13,6 +13,20 @@ from aurora.simulation.dmp.trajectory_io import load_dmp_trajectory
 
 
 class DmpPlaybackTests(unittest.TestCase):
+    def test_angle_export_preserves_recorded_duration(self):
+        times = np.linspace(4.828, 7.875, 92)
+        with tempfile.TemporaryDirectory() as folder:
+            trial = Path(folder)
+            np.savez(
+                trial / "angles.npz", time_s=times,
+                elbow_rad=np.linspace(0.3, 0.6, len(times)),
+                shoulder_rad=np.zeros((len(times), 3)),
+            )
+            angles, dt = load_dmp_trajectory(trial)
+
+        self.assertEqual(angles.shape, (len(times), 4))
+        self.assertAlmostEqual(dt * (len(angles) - 1), times[-1] - times[0])
+
     def test_duration_changes_preserve_the_fitted_motion_at_the_same_phase(self):
         phase = np.linspace(0, 1, 201)
         demo = (0.4 * np.sin(2 * np.pi * phase) + 0.3 * phase)[:, None]

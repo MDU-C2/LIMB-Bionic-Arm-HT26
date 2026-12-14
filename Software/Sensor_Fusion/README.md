@@ -1,126 +1,40 @@
-﻿# Hand phase classification
+﻿# Sensor fusion
 
-Start in `main.py` for the terminal menu, `load_preprocessed.py` for the shared
-recording reader, and `grip_fusion.py` for the full GRIP workflow. A future
-trajectory-fusion module can use the same recording reader and command-line
-entry point.
+This package turns preprocessed AURORA recordings into grip-phase predictions and 3D arm trajectories. Both workflows read the same time-ordered sensor export through [load_preprocessed.py](load_preprocessed.py).
 
-Read AURORA preprocessing exports from the repository root:
+## Workflows
 
-```powershell
-python Software/Sensor_Fusion/load_preprocessed.py S100 T024
-```
+| Folder | What it contains |
+| --- | --- |
+| [Grip fusion](grip_fusion/README.md) | Trains a PyTorch LSTM to recognize **open**, **closing**, **closed**, and **opening**. The model uses short sequences of EMG activity and camera-derived finger angles and velocities. This folder contains the classifier, the reviewed label manifest, and the saved model when available. |
+| [Trajectory fusion](trajectory_fusion/README.md) | Estimates 3D shoulder, elbow, and wrist positions with an event-driven EKF. IMU orientation changes predict segment motion between camera observations, while the camera anchors the shoulder and corrects the arm pose. This folder contains calibration, filtering, CSV export, and GIF rendering. |
 
-The loader reads `outputs/processed/<subject>/<trial>/fusion_events.jsonl`.
-Recording and signal processing are handled elsewhere in AURORA.
+## Run the menu
 
-## Terminal menu
-
-From `Software/`, run `python Sensor_Fusion/main.py`. From the repository
-root, run `python -m Software.Sensor_Fusion.main grip menu`.
-
-The menu uses the split and labels in `grip_labels.json` and stores
-the current model in `Software/Sensor_Fusion/Trained_LSTM.pt`. Enter the number
-of epochs when starting training. A successful run replaces the current model.
-Validation runs during training. The test option evaluates the saved model
-separately.
-
-For preview, pick a trial from the numbered list. The PNG is saved under
-`outputs/grip_fusion_preview/`. The `--manifest` and `--model` options can
-override the menu defaults.
-
-The equivalent direct commands are:
+Use the AURORA Python environment from the repository root. Grip training, validation, testing, and model-backed preview use PyTorch. The repository provides this environment setup:
 
 ```powershell
-python -m Software.Sensor_Fusion.main grip train --manifest path/to/manifest.json --output Software/Sensor_Fusion/Trained_LSTM.pt --skip-test
-python -m Software.Sensor_Fusion.main grip evaluate --manifest path/to/manifest.json --model Software/Sensor_Fusion/Trained_LSTM.pt --split val
-python -m Software.Sensor_Fusion.main grip evaluate --manifest path/to/manifest.json --model Software/Sensor_Fusion/Trained_LSTM.pt --split test
+python -m pip install -r requirements-training.txt
+python Software/Sensor_Fusion/main.py
 ```
 
-## Inspect, train and replay
-
-Run these commands from the repository root in the AURORA Python environment.
-Training and replay use the dependencies in `requirements-training.txt`.
+For Trajectory Preview or a Grip preview without a model, NumPy, SciPy, Matplotlib, and Pillow are sufficient. The project's plotting extra installs these dependencies through AURORA and Matplotlib:
 
 ```powershell
-python -m Software.Sensor_Fusion.main grip inspect S100 T024
-python -m Software.Sensor_Fusion.main grip inspect S100 T024 --manifest grip_labels.json
-python -m Software.Sensor_Fusion.main grip train --manifest grip_labels.json --output Software/Sensor_Fusion/Trained_LSTM.pt
-python -m Software.Sensor_Fusion.main grip replay S100 T024 --model Software/Sensor_Fusion/Trained_LSTM.pt --manifest grip_labels.json
+python -m pip install -e ".[plots]"
 ```
 
-`inspect` writes one CSV row per time step with features, sequence readiness and
-the optional reference label. `nan` marks an unavailable feature. `replay`
-writes the predicted phase, its softmax probability and the optional reference
-label. A blank prediction means the sequence is still warming up or a sensor
-measurement is missing. Both commands can be redirected to CSV files for review.
+| Menu option | What to select | Result |
+| --- | --- | --- |
+| **1. Grip: Train** | Enter a positive epoch count. | Trains from `grip_labels.json`, reports validation metrics when available, and replaces `grip_fusion/Trained_LSTM.pt` after successful training. |
+| **2. Grip: Validate** | Uses the saved model and the manifest's `val` split. | Prints loss, accuracy, and per-class results in the terminal. |
+| **3. Grip: Test** | Uses the saved model and the manifest's `test` split. | Prints test results in the terminal. |
+| **4. Grip: Save Preview** | Choose subject, then trial from the label manifest. | Saves a PNG in `outputs/grip_fusion_preview/`. A saved model adds phase predictions. |
+| **5. Trajectory: Preview** | Choose subject, then a preprocessed trial. | Saves a CSV and an eight-second 3D GIF in `outputs/trajectory_fusion_preview/` and opens the GIF in the default browser. Calibration is selected automatically. |
+| **6. Trajectory: Export** | Choose subject, then a preprocessed trial. | Saves the EKF event stream, uniformly sampled 3D segments, and export metadata in `outputs/Trajectory_estimation/`. |
 
-## Debug preview
+## Data locations
 
-```powershell
-python -m Software.Sensor_Fusion.main grip preview S100 T024
-python -m Software.Sensor_Fusion.main grip preview S100 T024 --model Software/Sensor_Fusion/Trained_LSTM.pt --manifest grip_labels.json --output outputs/grip-preview/T024.png
-```
-
-The four panels share seconds from trial start. The top panel overlays the raw
-ADC samples from the recording with processed EMG activity from the export,
-using separate vertical scales. The camera panels show exported curl and
-curl velocity at the observed frame times. The bottom panel shows the LSTM
-class when a checkpoint is provided, with gaps for unavailable predictions.
-A manifest adds reviewed class intervals. Use `--processed-root` and
-`--recordings-root` for custom locations. The shared time origin uses the
-recorded clock mapping.
-
-On Windows, run the preview from an activated AURORA environment so its native
-DLLs are on the search path. The preview calls replay in a separate process to
-keep PyTorch and Matplotlib's OpenMP runtimes apart.
-
-## Reviewed intervals
-
-Create a JSON manifest with a `trials` list. Give each trial its subject, trial
-identifier, split and reviewed intervals. Times are seconds from trial start,
-the same reference as `time_s` in the export. An interval includes its start
-and excludes its end. Leave uncertain periods outside the intervals.
-
-An entry with `"intervals": []` is a draft. It appears in the preview menu
-and is skipped by training and evaluation. Fill in the observed phase
-intervals when the recording has been reviewed.
-
-```json
-{
-  "time_reference": "trial_start",
-  "trials": [
-    {
-      "subject": "S100",
-      "trial": "T024",
-      "split": "train",
-      "intervals": [
-        {"start_s": 0.8, "end_s": 1.5, "phase": "open"},
-        {"start_s": 1.5, "end_s": 1.9, "phase": "closing"},
-        {"start_s": 1.9, "end_s": 3.0, "phase": "closed"},
-        {"start_s": 3.0, "end_s": 3.4, "phase": "opening"}
-      ]
-    }
-  ]
-}
-```
-
-The times above illustrate the format. Replace them with reviewed times from
-your trials. Assign whole trials to `train`, `val` or `test`. The training
-split must contain usable sequences for all four phases. Add separate trials
-in `val` and `test` for held-out results. Each trial can appear once.
-
-## Features and model
-
-`grip_fusion.py` combines the mean and maximum of valid EMG activity in each
-100 ms interval with curl and curl velocity for four fingers. It uses the
-latest tracked camera observation available at the endpoint, up to 300 ms old.
-These settings are starting values. A sequence contains eight consecutive
-complete frames by default. A missing measurement resets the history.
-
-The same feature and history logic feeds training and replay. Use
-`GripFeatures.push(event)` followed by `GripPredictor.predict(frame)` for each
-emitted frame when integrating a live source later. Use a fresh builder and
-call `GripPredictor.reset()` for a new trial or a restarted sensor timeline. The
-checkpoint stores the trained weights, scaling fitted on the training data,
-class and feature order, and feature and sequence settings.
+- Run [Preprocessing](../Preprocessing/README.md) first. Both workflows expect `outputs/processed/<subject>/<trial>/fusion_events.jsonl`. Train, validate, and test additionally need reviewed Grip intervals for the requested split.
+- Grip Preview uses `outputs/recordings/<subject>/<trial>/ble/emg.csv` when available to overlay raw EMG. Trajectory Preview uses the processed events for estimation and can read `trial.json` from the sibling recordings tree to identify trials from the same sensor mounting.
+- For a custom processed root, run `python -m Software.Sensor_Fusion.main grip menu --processed-root PATH`. The loader also accepts an absolute path via `AURORA_PROCESSED_ROOT`. The [Grip guide](grip_fusion/README.md) and [trajectory guide](trajectory_fusion/README.md) list direct commands and their output options.

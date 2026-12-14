@@ -6,14 +6,18 @@ import json
 import os
 import subprocess
 import sys
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 
 ENTRY_POINT = Path(__file__).resolve()
 REPO_ROOT = ENTRY_POINT.parents[2]
-GRIP_MANIFEST = ENTRY_POINT.with_name("grip_labels.json")
-GRIP_MODEL = ENTRY_POINT.with_name("Trained_LSTM.pt")
+GRIP_DIR = ENTRY_POINT.parent / "grip_fusion"
+GRIP_MANIFEST = GRIP_DIR / "grip_labels.json"
+GRIP_MODEL = GRIP_DIR / "Trained_LSTM.pt"
 GRIP_PREVIEWS = REPO_ROOT / "outputs" / "grip_fusion_preview"
+TRAJECTORY_PREVIEWS = REPO_ROOT / "outputs" / "trajectory_fusion_preview"
+TRAJECTORY_EXPORTS = REPO_ROOT / "outputs" / "Trajectory_estimation"
 
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(REPO_ROOT))
@@ -21,7 +25,7 @@ if __name__ == "__main__" and not __package__:
 
 
 def add_grip_commands(subparsers):
-    from . import grip_fusion
+    from .grip_fusion import grip_fusion
 
     grip = subparsers.add_parser("grip", help="Classify hand phases using EMG and camera")
     commands = grip.add_subparsers(dest="grip_command", required=True)
@@ -30,7 +34,7 @@ def add_grip_commands(subparsers):
     replay = commands.add_parser("replay", help="Print predictions for a recorded trial as CSV")
     preview = commands.add_parser("preview", help="Plot raw EMG, processed features and grip phases")
     evaluate = commands.add_parser("evaluate", help="Evaluate a saved model on val or test trials")
-    menu = commands.add_parser("menu", help="Open the interactive GRIP terminal menu")
+    menu = commands.add_parser("menu", help="Open the sensor fusion terminal menu")
     for command in (inspect, train, replay, preview, evaluate, menu):
         command.add_argument("--processed-root", type=Path)
         command.add_argument("--manifest", type=Path, required=command in (train, evaluate))
@@ -60,7 +64,7 @@ def add_grip_commands(subparsers):
     replay.set_defaults(run_grip=grip_fusion.replay)
     preview.set_defaults(run_grip=grip_fusion.preview)
     evaluate.set_defaults(run_grip=grip_fusion.evaluate)
-    menu.set_defaults(run_grip=grip_menu)
+    menu.set_defaults(run_grip=sensor_fusion_menu)
 
 
 def _training_python():
@@ -89,8 +93,80 @@ def _training_python():
     return str(python), env
 
 
-def grip_menu(args):
-    from .grip_fusion import load_manifest
+def select_number(items, label, describe=str):
+    for index, item in enumerate(items, start=1):
+        print(f"{index}. {describe(item)}")
+    choice = input(f"{label} number (Enter to cancel): ").strip()
+    if choice.isascii() and choice.isdecimal() and 1 <= int(choice) <= len(items):
+        return items[int(choice) - 1]
+    if choice:
+        print("Invalid selection.")
+    return None
+
+
+def select_subject_and_trial(trials, describe=str):
+    if not trials:
+        print("No trials found.")
+        return None
+    print("\nSubjects")
+    subject = select_number(sorted(trials), "Subject")
+    if subject is None:
+        return None
+    print(f"\nTrials for {subject}")
+    trial = select_number(trials[subject], "Trial", describe)
+    return (subject, trial) if trial is not None else None
+
+
+def run_trajectory(args, *, export=False):
+    from .load_preprocessed import find_trials, resolve_processed_root
+
+    root = resolve_processed_root(args.processed_root)
+    trials = find_trials(root)
+    selection = select_subject_and_trial(trials)
+    if selection is None:
+        return
+    subject, trial = selection
+    if export:
+        from .trajectory_fusion.export import export_trial
+
+        destination, summary = export_trial(subject, trial, root, TRAJECTORY_EXPORTS, trials[subject])
+        print(f"Saved {len(summary['segments'])} trajectory segment(s) to {destination}")
+        if summary["calibration"]["uses_selected_trial"]:
+            print("Calibration was fitted on this trial; use a separate reference when evaluating accuracy.")
+        return
+    trial_id = trial.split("_", 1)[0]
+    from .trajectory_fusion.animate_replay import render
+    from .trajectory_fusion.calibration import preview_calibration
+    from .trajectory_fusion.event_replay import DEFAULT_EKF_SETTINGS, estimate_trial
+
+    fit, upper = preview_calibration(subject, trial, trials[subject], root)
+    self_calibration = fit == [trial]
+    if self_calibration:
+        print("Preview uses calibration from the selected trial.")
+    else:
+        print(f"Calibration trials: forearm and lengths {', '.join(fit)}; "
+              f"upper arm {', '.join(upper or fit)}.")
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    stem = TRAJECTORY_PREVIEWS / f"{subject}-{trial_id}-{timestamp}"
+    csv_path = stem.with_suffix(".csv")
+    gif_path = stem.with_suffix(".gif")
+    counts = estimate_trial(
+        subject, trial, fit, upper, csv_path, processed_root=root,
+        ekf_settings=DEFAULT_EKF_SETTINGS, ekf_swing_gain=0.5,
+        allow_preview_self_calibration=self_calibration,
+    )
+    if not counts["camera"]:
+        print(f"No usable camera observations. Diagnostic CSV saved to {csv_path}")
+        return
+    print("Rendering the eight-second 3D preview...", flush=True)
+    render(csv_path, gif_path, duration=8)
+    print(f"Saved {gif_path}")
+    if not webbrowser.open(gif_path.resolve().as_uri()):
+        print("Open the saved GIF to play the preview.")
+
+
+def sensor_fusion_menu(args):
+    from .grip_fusion.grip_fusion import load_manifest
 
     common = ["--manifest", str(args.manifest)]
     if args.processed_root is not None:
@@ -99,12 +175,14 @@ def grip_menu(args):
     while True:
         print(
             "\n======================================"
-            "\n AURORA SENSOR FUSION - GRIP (LSTM)"
+            "\n AURORA SENSOR FUSION"
             "\n======================================"
-            "\n1. Train model"
-            "\n2. Validate saved model"
-            "\n3. Test saved model"
-            "\n4. Save grip preview"
+            "\n1. Grip: Train"
+            "\n2. Grip: Validate"
+            "\n3. Grip: Test"
+            "\n4. Grip: Save Preview"
+            "\n5. Trajectory: Preview"
+            "\n6. Trajectory: Export"
             "\n0. Exit"
         )
         try:
@@ -126,24 +204,26 @@ def grip_menu(args):
                 split = "val" if choice == "2" else "test"
                 command = ["evaluate", "--split", split, "--model", model]
             elif choice == "4":
-                trials = load_manifest(args.manifest, allow_empty_intervals=True)
-                for index, entry in enumerate(trials, start=1):
-                    status = entry.split if entry.intervals else f"{entry.split}, unlabelled"
-                    print(f"{index}. {entry.subject}/{entry.trial} ({status})")
-                selection = input("Select trial (Enter to return): ").strip()
-                if not selection:
+                trials = {}
+                for entry in load_manifest(args.manifest, allow_empty_intervals=True):
+                    trials.setdefault(entry.subject, []).append(entry)
+                selection = select_subject_and_trial(
+                    trials, lambda entry: f"{entry.trial} ({entry.split}"
+                    f"{', unlabelled' if not entry.intervals else ''})",
+                )
+                if selection is None:
                     continue
-                if not selection.isdecimal() or not 1 <= int(selection) <= len(trials):
-                    print("Select a trial number from the list.")
-                    continue
-                entry = trials[int(selection) - 1]
+                _, entry = selection
                 timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
                 output = GRIP_PREVIEWS / f"{entry.subject}-{entry.trial}-{timestamp}.png"
                 command = ["preview", entry.subject, entry.trial, "--output", str(output)]
                 if args.model.is_file():
                     command.extend(("--model", model))
+            elif choice in ("5", "6"):
+                run_trajectory(args, export=choice == "6")
+                continue
             else:
-                print("Choose 0–4.")
+                print("Choose 0–6.")
                 continue
             needs_model = choice != "4" or args.model.is_file()
             python, env = _training_python() if needs_model else (sys.executable, None)
@@ -156,6 +236,10 @@ def grip_menu(args):
         except KeyboardInterrupt:
             print("\nCancelled.")
             return
+        except (OSError, ValueError, KeyError) as error:
+            print(error)
+        except ModuleNotFoundError as error:
+            print(f"Required dependency {error.name} is missing. Use the AURORA Python environment.")
 
 
 def main(argv=None):

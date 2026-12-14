@@ -85,6 +85,15 @@ def resolve_processed_root(processed_root: str | Path | None = None) -> Path:
     )
 
 
+def find_trials(processed_root: Path) -> dict[str, list[str]]:
+    if not processed_root.is_dir():
+        raise FileNotFoundError(f"Processed recordings directory not found: {processed_root}")
+    trials = {}
+    for path in sorted(processed_root.glob(f"*/T*/{EXPORT_FILENAME}")):
+        trials.setdefault(path.parent.parent.name, []).append(path.parent.name)
+    return trials
+
+
 def load_trial(
     subject: str, trial: str, *, processed_root: str | Path | None = None,
 ) -> PreprocessedTrial:

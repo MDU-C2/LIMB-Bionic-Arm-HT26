@@ -18,7 +18,7 @@ from pathlib import Path
 from tkinter import messagebox
 
 from aurora.gui.project_support import REPOSITORY_ROOT, python_runtime_environment
-from aurora.robot.can_protocol import CAN_PAUSED_PREFIX
+from aurora.robot.can_protocol import CAN_FEEDBACK_WARNING_EXIT, CAN_PAUSED_PREFIX
 
 
 @dataclass
@@ -350,11 +350,14 @@ class ProcessManagerMixin:
                 if managed is None or managed.process is not process:
                     continue
                 stopped = managed.stopping
+                can_warning = key == "tool:robot_can_feedback" and return_code == CAN_FEEDBACK_WARNING_EXIT
                 del self.processes[key]
                 if stopped:
                     outcome, state = "stopped", "ready"
                 elif return_code == 0:
                     outcome, state = "finished", "ready"
+                elif can_warning:
+                    outcome, state = "finished with CAN warnings", "warning"
                 else:
                     outcome, state = f"failed (code {return_code})", "error"
                 self._append_log(f"[{name} {outcome}]\n")
@@ -390,7 +393,7 @@ class ProcessManagerMixin:
                             else "See Activity for the result and errors."
                         )
                     )
-                if return_code and not stopped:
+                if return_code and not stopped and not can_warning:
                     self._show_process_failure(managed, return_code)
                 active = self._active_processes()
                 if active:

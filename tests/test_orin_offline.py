@@ -18,7 +18,7 @@ from zipfile import ZipFile
 
 from aurora.gui.project_tabs import ProjectTabsMixin
 from aurora.gui.tool_catalog import arguments_for
-from aurora.robot.can_protocol import jog_target
+from aurora.robot.can_protocol import jog_target, joint_limits
 from aurora.robot.orin_bundle import build_bundle, bundle_bytes
 from aurora.robot.orin_connection import (
     CAN_RESTART_SCRIPT,
@@ -132,6 +132,11 @@ class OrinOfflineTests(unittest.TestCase):
             panel._run_robot_tool.call_args.kwargs["verified"],
             ("elbow", "updown", "leftright", "upper", "wrist", "thumb", "index", "middle", "ring", "pinky"),
         )
+
+    def test_travel_above_per_axis_limits_preserves_control(self):
+        self.assertEqual(joint_limits("elbow", 100, 1), (90, 1))
+        self.assertEqual(joint_limits("updown", 100, 1), (60, 1))
+        self.assertEqual(jog_target(0.0, 1, step=0.25), 0.25)
 
     def test_jog_clamps_to_the_existing_bench_range(self):
         self.assertEqual(jog_target(0.5, 1), 1.5)
@@ -338,7 +343,7 @@ import io
 import struct
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
-from can_protocol import AXES, FINGER_POSES, BenchMotion
+from can_protocol import AXES, FINGER_POSES, BenchMotion, from_can_angle, to_can_angle
 from demo_sequence import DEMO_AXES, STOP_ACK, build_sequence
 from robot_link import BITRATE, Bench, DemoBench, FRAME, bind_feedback_socket, socket, watch_feedback
 
@@ -350,7 +355,8 @@ with (
 ):
     bind_feedback_socket(bus, "can0", ["elbow", "updown"])
 assert bus.setsockopt.call_args_list[0].args == (
-    101, 1, struct.pack("=IIII", 0x4A0, 0xC00007FF, 0x4A2, 0xC00007FF)
+    101, 1, struct.pack("=IIIIIIIIII", 0x4A0, 0xC00007FF, 0x4A2, 0xC00007FF,
+                        0x4A9, 0xC00007FF, 0x4A6, 0xC00007FF, 0x4A5, 0xC00007FF)
 )
 assert bus.setsockopt.call_args_list[1].args == (101, 2, struct.pack("=I", 0x40))
 bus.bind.assert_called_once_with(("can0",))
@@ -396,7 +402,123 @@ for frame, expected in (
     assert expected in output.getvalue()
 listener.send.assert_not_called()
 
-from robot_link import ConfirmedCanTransmitter, FINGER_STOP
+listener.recv.side_effect = [
+    FRAME.pack(0x4A2, 4, struct.pack("<f", 0)),
+    FRAME.pack(0x4A6, 8, struct.pack("<if", 11, 250)),
+    FRAME.pack(0x20000088, 8, bytes(8)),
+]
+with (
+    patch("robot_link.socket.socket", return_value=listener, create=True),
+    patch.object(socket, "AF_CAN", 29, create=True),
+    patch.object(socket, "CAN_RAW", 1, create=True),
+    patch.object(socket, "SOL_CAN_RAW", 101, create=True),
+    patch.object(socket, "CAN_RAW_ERR_FILTER", 2, create=True),
+    patch("robot_link.link_status", side_effect=[status, ("ERROR-ACTIVE", BITRATE, set(), {"bus-errors": 1}, (0, 0))]),
+    patch("robot_link.monotonic", side_effect=[0, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 3.1]),
+    redirect_stdout(io.StringIO()) as output,
+):
+    assert watch_feedback("can0", ["updown", "leftright"]) == 2
+assert "STEP count (0x4A6): 1 frames, last +11" in output.getvalue()
+assert "STEP count (0x4A7): no reports" in output.getvalue()
+assert "CAN warning: feedback received" in output.getvalue()
+listener.send.assert_not_called()
+listener.recv.side_effect = None
+
+from robot_link import (CAN_EFF_FLAG, ConfirmedCanTransmitter, FINGER_STOP,
+                        MotionSessionTransport, SERVO_JOG_ID, SERVO_PWM_ID)
+
+session_tx = Mock()
+session_events = []
+session = MotionSessionTransport(session_tx, ["elbow", "wrist"], lambda event, **info: session_events.append(info))
+try:
+    session(0x240, b"")
+except ValueError:
+    pass
+else:
+    raise AssertionError("Motion allowed before explicit enable")
+session_tx.assert_not_called()
+for ident, token in ((0x4AB, 123), (0x4AC, 456)):
+    session.observe(FRAME.pack(ident, 5, bytes((2, 0)) + token.to_bytes(3, "little")), 0)
+session.enable(0.1)
+assert not session.ready
+for ident, token in ((0x4AB, 234), (0x4AC, 567)):
+    session.observe(FRAME.pack(ident, 5, bytes((2, 2)) + token.to_bytes(3, "little")), 0.15)
+assert not session.ready
+session_tx.assert_called_with(0x27E, b"\x02" + (567).to_bytes(3, "little"))
+for ident, token in ((0x4AB, 234), (0x4AC, 567)):
+    session.observe(FRAME.pack(ident, 5, bytes((2, 1)) + token.to_bytes(3, "little")), 0.2)
+assert session.ready
+session(0x240, struct.pack("<ff", 1, 1))
+session_tx.assert_called_with(CAN_EFF_FLAG | (234 << 5) | 3, struct.pack("<ff", 1, 1))
+session.tick(0.31)
+session_tx.assert_called_with(0x27E, b"\x02" + (567).to_bytes(3, "little"))
+try:
+    session.observe(FRAME.pack(0x4AB, 5, bytes((2, 0)) + (789).to_bytes(3, "little")), 0.4)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError("No failure on ESP32 reboot")
+assert not session.ready
+session.disable()
+assert not session.ready and not session.tokens
+assert session_events[-1] == {"state": "disabled"}
+
+listener.recv.return_value = FRAME.pack(SERVO_PWM_ID, 7, struct.pack("<BHHH", 2, 1700, 1100, 1900))
+with (
+    patch("robot_link.socket.socket", return_value=listener, create=True),
+    patch.object(socket, "AF_CAN", 29, create=True),
+    patch.object(socket, "CAN_RAW", 1, create=True),
+    patch.object(socket, "SOL_CAN_RAW", 101, create=True),
+    patch.object(socket, "CAN_RAW_ERR_FILTER", 2, create=True),
+    patch("robot_link.link_status", return_value=status),
+    patch("robot_link.monotonic", side_effect=[0, 0.1, 0.15, 3.1]),
+    redirect_stdout(io.StringIO()) as output,
+):
+    assert watch_feedback("can0", ["updown"]) == 0
+assert "Index finger PWM: 1 frames, last 1700 us" in output.getvalue()
+assert "Wrist PWM: no valid report" in output.getvalue()
+listener.send.assert_not_called()
+
+elbow_events = []
+elbow_tx = Mock()
+latch = Bench(["elbow"], elbow_tx, lambda event, **info: elbow_events.append((event, info)), 1.0)
+latch.receive(FRAME.pack(0x4A0, 4, struct.pack("<f", -90)), 1.1)
+latch.receive(FRAME.pack(0x4A5, 1, b"\x01"), 1.1)
+assert elbow_events[-1] == ("elbow_state", {"state": "STOP latched"})
+try:
+    latch.command({"op": "move", "axis": "elbow", "target": -89.0, "speed": 1.0, "travel": 90}, 1.2)
+except ValueError as error:
+    assert "STOP latched" in str(error)
+else:
+    raise AssertionError("Elbow command accepted while its STOP is latched")
+elbow_tx.assert_not_called()
+latch.receive(FRAME.pack(0x4A5, 5, struct.pack("<Bi", 3, -24000)), 1.2)
+assert elbow_events[-1] == ("elbow_state", {"state": "Stopped", "steps": -24000})
+latch.command({"op": "move", "axis": "elbow", "target": -89.0, "speed": 1.0, "travel": 90}, 1.3)
+elbow_tx.assert_called_once_with(0x240, struct.pack("<ff", -89, 1))
+step_events = []
+step_bench = Bench(["updown", "leftright", "upper", "elbow"], Mock(),
+                   lambda event, **info: step_events.append((event, info)), 0)
+for ident, axis in ((0x4A6, "updown"), (0x4A7, "leftright"), (0x4A8, "upper"), (0x4A9, "elbow")):
+    step_bench.receive(FRAME.pack(ident, 8, struct.pack("<if", -300, 250)), 0.1)
+    assert step_events[-1] == ("joint_steps", {"axis": axis, "count": -300, "steps_per_degree": 250})
+step_bench.receive(FRAME.pack(0x4A2, 4, struct.pack("<f", -1.2)), 0.1)
+step_bench.command({"op": "move", "axis": "updown", "target": -299 / 250,
+                    "target_steps": -299, "speed": 1}, 0.1)
+for now in (0.2, 0.4):
+    step_bench.receive(FRAME.pack(0x4A2, 4, struct.pack("<f", -1.2)), now)
+assert "updown" in step_bench.active
+step_bench.receive(FRAME.pack(0x4A6, 8, struct.pack("<if", -299, 250)), 0.5)
+assert step_events[-1][0] == "reached"
+assert "updown" not in step_bench.active
+
+servo_events = []
+servo_tx = Mock()
+servo_bench = Bench(["wrist"], servo_tx, lambda event, **info: servo_events.append((event, info)), 1.0)
+servo_bench.receive(FRAME.pack(SERVO_PWM_ID, 7, struct.pack("<BHHH", 0, 1498, 500, 2500)), 1.1)
+assert servo_events == [("servo_pwm", {"axis": "wrist", "pulse": 1498, "lower": 500, "upper": 2500})]
+servo_bench.command({"op": "servo_jog", "axis": "wrist", "direction": -1, "expanded": True}, 1.2)
+servo_tx.assert_called_once_with(SERVO_JOG_ID, bytes((0, 0, 1)))
 
 body = struct.pack("<ff", 1, 1)
 frame = FRAME.pack(0x220, 8, body)
@@ -547,7 +669,7 @@ for now, pose in ((0, "open"), (0.25, "close")):
             for key, angle in FINGER_POSES[pose].items()
         ]}, now)
 assert [ident for ident, _ in commands] == list(range(0x261, 0x266)) * 2
-assert [struct.unpack("<ff", data)[0] for _, data in commands] == [0] * 5 + [0, 85, 90, 50, 90]
+assert [struct.unpack("<ff", data)[0] for _, data in commands] == [0] * 5 + [30, 85, 90, 50, 90]
 hand.stop_active()
 assert set(ident for ident, _ in commands[-5:]) == set(range(0x162, 0x167))
 commands.clear()
@@ -584,6 +706,17 @@ for step in sequence:
         assert abs(step.target - previous) <= 5
         previous = step.target
 assert previous == -10
+for axis, expected in (("elbow", 1), ("upper", 1), ("leftright", 1), ("updown", 7)):
+    assert to_can_angle(axis, 3, zero=4) == expected
+    assert from_can_angle(axis, expected, zero=4) == 3
+
+commands.clear()
+inverted_demo = DemoBench(DEMO_AXES, lambda ident, data: commands.append((ident, data)),
+                          lambda *args, **kwargs: None, now=0)
+inverted_demo.receive(FRAME.pack(AXES["upper"][3], 4, struct.pack("<f", 0)), 0)
+inverted_demo.steps = iter(step for step in sequence if step.axis == "upper")
+assert inverted_demo.tick(0)
+assert commands == [(0x222, struct.pack("<ff", -3, 1))]
 
 commands.clear()
 events.clear()

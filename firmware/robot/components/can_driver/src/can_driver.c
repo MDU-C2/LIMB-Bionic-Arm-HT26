@@ -1,6 +1,7 @@
 #include "can_driver.h"
 
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "driver/twai.h"
@@ -12,6 +13,15 @@
 #include "portmacro.h"
 
 static const char* TAG = "CAN_DRIVER";
+static _Atomic uint32_t s_bus_fault_generation;
+
+void can_note_bus_off(void) {
+  atomic_fetch_add(&s_bus_fault_generation, 1);
+}
+
+uint32_t can_bus_fault_generation(void) {
+  return atomic_load(&s_bus_fault_generation);
+}
 
 /* Oskar Lind */
 void can_log_twai_status(void) {
@@ -55,6 +65,7 @@ static esp_err_t monitor_alerts(bool recover_bus_off, bool log_transmission) {
     uint32_t alerts = 0;
     ESP_RETURN_ON_ERROR(twai_read_alerts(&alerts, portMAX_DELAY), TAG, "Could not read TWAI alerts");
     if (alerts & TWAI_ALERT_BUS_OFF) {
+      can_note_bus_off();
       ESP_LOGW(TAG, "ALERT: CAN bus in Bus Off state");
       ESP_ERROR_CHECK_WITHOUT_ABORT(twai_initiate_recovery());
     } else if (alerts & TWAI_ALERT_BUS_RECOVERED) {
@@ -87,7 +98,7 @@ esp_err_t can_init(int tx_pin, int rx_pin, int baudrate,
   twai_general_config_t g_config =
       TWAI_GENERAL_CONFIG_DEFAULT(tx_pin, rx_pin, TWAI_MODE_NORMAL);
   g_config.tx_queue_len = 5;
-  g_config.rx_queue_len = 5;
+  g_config.rx_queue_len = filter == NULL ? 24 : 5;
 
   // Timing configuration based on baudrate
   twai_timing_config_t t_config;
@@ -181,22 +192,41 @@ esp_err_t can_send(uint32_t id, const uint8_t* data, uint8_t len,
   return twai_transmit(&message, pdMS_TO_TICKS(ms_to_wait));
 }
 
-esp_err_t can_receive(uint32_t* id, uint8_t* data, uint8_t* len,
-                      int timeout_ms) {
+esp_err_t can_send_step_count(uint32_t id, int32_t count, float steps_per_degree) {
+  const uint32_t steps = (uint32_t)count;
+  uint32_t scale_bits;
+  memcpy(&scale_bits, &steps_per_degree, sizeof(scale_bits));
+  const uint8_t data[] = {
+      (uint8_t)steps, (uint8_t)(steps >> 8), (uint8_t)(steps >> 16), (uint8_t)(steps >> 24),
+      (uint8_t)scale_bits, (uint8_t)(scale_bits >> 8),
+      (uint8_t)(scale_bits >> 16), (uint8_t)(scale_bits >> 24),
+  };
+  return can_send(id, data, sizeof(data), 0);
+}
+
+esp_err_t can_receive_frame(uint32_t* id, uint8_t* data, uint8_t* len,
+                            int timeout_ms, bool* extended) {
   twai_message_t message;
   const TickType_t wait = (timeout_ms < 0) ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
   esp_err_t ret = twai_receive(&message, wait);
 
   if (ret == ESP_OK) {
-    if (message.extd || message.rtr || message.data_length_code > CAN_MAX_MESSAGE_SIZE) {
+    if (message.rtr || message.data_length_code > CAN_MAX_MESSAGE_SIZE) {
       return ESP_ERR_INVALID_RESPONSE;
     }
     *id = message.identifier;
+    *extended = message.extd;
     *len = message.data_length_code;
     memcpy(data, message.data, *len);
   }
 
   return ret;
+}
+
+esp_err_t can_receive(uint32_t* id, uint8_t* data, uint8_t* len, int timeout_ms) {
+  bool extended = false;
+  const esp_err_t result = can_receive_frame(id, data, len, timeout_ms, &extended);
+  return result == ESP_OK && extended ? ESP_ERR_INVALID_RESPONSE : result;
 }
 
 void can_deinit(void) {

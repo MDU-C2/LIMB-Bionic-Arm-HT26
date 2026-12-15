@@ -29,6 +29,8 @@ typedef struct {
   int target_steps;
   AngularVelocity speed;
   bool stop_requested;
+  bool faulted;
+  bool target_pending;
 } OpenLoopCommand;
 
 static OpenLoopCommand s_command;
@@ -113,19 +115,21 @@ esp_err_t elbow_open_loop_set_target(JointAngle angle, AngularVelocity speed) {
   }
   const int target_steps = (int)lround(steps);
   portENTER_CRITICAL(&s_command_lock);
-  const bool stopped = s_command.stop_requested;
-  if (!stopped) {
+  const bool blocked = s_command.stop_requested || s_command.faulted;
+  if (!blocked) {
     s_command.target_steps = target_steps;
     s_command.speed = speed;
+    s_command.target_pending = true;
   }
   portEXIT_CRITICAL(&s_command_lock);
-  return stopped ? ESP_ERR_INVALID_STATE : ESP_OK;
+  return blocked ? ESP_ERR_INVALID_STATE : ESP_OK;
 }
 
 // Prevent further bursts after the current finite transmission completes.
 void elbow_open_loop_request_stop(void) {
   portENTER_CRITICAL(&s_command_lock);
   s_command.stop_requested = true;
+  s_command.target_pending = false;
   portEXIT_CRITICAL(&s_command_lock);
 }
 
@@ -188,9 +192,8 @@ static esp_err_t send_burst(int signed_steps) {
   return rmt_tx_wait_all_done(s_step_channel, BURST_TIMEOUT_MS);
 }
 
-// Stop issuing pulses and release the driver's enable line where it is wired.
-static void stop_motor(void) {
-  s_stopped = true;
+// Only a burst fault disables the transmitter and requires a new reference.
+static void disable_failed_motor(void) {
   if (s_config->enable_gpio != GPIO_NUM_NC) {
     ESP_ERROR_CHECK_WITHOUT_ABORT(gpio_set_level(s_config->enable_gpio, 1));
   }
@@ -203,27 +206,55 @@ static void stop_motor(void) {
   ESP_ERROR_CHECK_WITHOUT_ABORT(gpio_set_direction(s_config->step_gpio, GPIO_MODE_OUTPUT));
 }
 
+ElbowOpenLoopState elbow_open_loop_state(void) {
+  if (s_position_unknown) {
+    return ELBOW_STATE_ESTIMATE_LOST;
+  }
+  return s_stopped ? ELBOW_STATE_STOPPED : ELBOW_STATE_READY;
+}
+
+int32_t elbow_open_loop_steps(void) {
+  return s_position_steps;
+}
+
+float elbow_open_loop_scale(void) {
+  return s_steps_per_degree;
+}
+
 // Count completed bursts only. An unconfirmed burst invalidates the estimate.
 bool elbow_open_loop_update(JointAngle* estimated_angle) {
-  if (!s_stopped) {
+  if (!s_position_unknown) {
     portENTER_CRITICAL(&s_command_lock);
     const OpenLoopCommand command = s_command;
+    s_command.stop_requested = false;
+    s_command.target_pending = false;
     portEXIT_CRITICAL(&s_command_lock);
 
     if (command.stop_requested) {
-      stop_motor();
-    } else {
+      // The preceding burst has finished. Discard its old target and hold still.
+      // Only a new CAN target can start another burst.
+      s_stopped = true;
+      s_velocity.dps = 0.0f;
+      s_fractional_steps = 0.0f;
+      if (s_config->enable_gpio != GPIO_NUM_NC) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(gpio_set_level(s_config->enable_gpio, 1));
+      }
+    } else if (!s_stopped || command.target_pending) {
+      s_stopped = false;
       const int steps = plan_burst(&command);
       if (steps != 0) {
         const esp_err_t err = send_burst(steps);
-        if (err != ESP_OK) {
-          elbow_open_loop_request_stop();
-          stop_motor();
+        if (err == ESP_OK) {
+          s_position_steps += steps;
+        } else {
+          portENTER_CRITICAL(&s_command_lock);
+          s_command.faulted = true;
+          s_command.target_pending = false;
+          portEXIT_CRITICAL(&s_command_lock);
+          disable_failed_motor();
           s_position_unknown = true;
           ESP_LOGE(TAG, "STEP burst failed (%s). Reboot from the reference pose.",
                    esp_err_to_name(err));
-        } else {
-          s_position_steps += steps;
         }
       }
     }

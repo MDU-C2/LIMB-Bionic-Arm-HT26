@@ -13,6 +13,7 @@
 #include "limb_utils.h"
 #include "portmacro.h"
 #include "servo.h"
+#include "motion_session.h"
 
 static const char* TAG = "Hand motor module";
 // Configuration for the GPIO pins and other constants
@@ -212,7 +213,41 @@ static const struct {
                             CAN_ID_ROBOT_LOWER_ARM_ROTATION_STOP},
 };
 
+static void publish_servo_pwm(size_t index) {
+  const servo_config_t* servo = &s_servo_configs[index];
+  const uint16_t pulse = servo_read_pulse_us(servo);
+  const uint8_t data[] = {
+      s_hand_commands[index].move_id - CAN_ID_ROBOT_LOWER_ARM_ROTATION_ACTUATION,
+      (uint8_t)pulse, pulse >> 8,
+      (uint8_t)servo->min_pulse_us, servo->min_pulse_us >> 8,
+      (uint8_t)servo->max_pulse_us, servo->max_pulse_us >> 8,
+  };
+  // Skip telemetry when the TX queue is busy. The next sweep supplies fresh PWM.
+  const esp_err_t err = can_send(CAN_ID_ROBOT_SERVO_PWM_STATE, data, sizeof(data), 0);
+  static TickType_t last_warning = 0;
+  const TickType_t now = xTaskGetTickCount();
+  if (err != ESP_OK && (last_warning == 0 || now - last_warning >= pdMS_TO_TICKS(3000))) {
+    last_warning = now;
+    ESP_LOGW(TAG, "Could not queue PWM report 0x4A4 (%s)", esp_err_to_name(err));
+  }
+}
+
 static void handle_servo_command(uint32_t id, const uint8_t* data, uint8_t size) {
+  if (id == CAN_ID_ROBOT_SERVO_PWM_JOG) {
+    if (size != 3 || data[0] >= LIMB_ARR_LEN(s_hand_commands) || data[1] > 1 || data[2] > 1) {
+      ESP_LOGW(TAG, "Invalid servo PWM jog");
+      return;
+    }
+    const uint32_t move_id = CAN_ID_ROBOT_LOWER_ARM_ROTATION_ACTUATION + data[0];
+    for (size_t index = 0; index < LIMB_ARR_LEN(s_hand_commands); ++index) {
+      if (s_hand_commands[index].move_id == move_id) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(servo_jog_pulse(&s_servo_configs[index], data[1], data[2]));
+        publish_servo_pwm(index);
+        return;
+      }
+    }
+    return;
+  }
   if (id == CAN_ID_ROBOT_FINGERS_STOP) {
     for (size_t index = THUMB_CONFIG_INDEX; index <= PINKY_CONFIG_INDEX; ++index) {
       ESP_ERROR_CHECK_WITHOUT_ABORT(servo_stop_motion(&s_servo_configs[index]));
@@ -236,32 +271,71 @@ static void handle_servo_command(uint32_t id, const uint8_t* data, uint8_t size)
     }
     const float angle = deserialize_float(data, kFromLittleEndian);
     const AngularVelocity velocity = {deserialize_float(data + sizeof(float), kFromLittleEndian)};
-    if (!isfinite(angle) || !isfinite(velocity.dps) || velocity.dps <= 0.F) {
+    if (!isfinite(angle) || angle < servo->min_angle || angle > servo->max_angle ||
+        !isfinite(velocity.dps) || velocity.dps <= 0.F || velocity.dps > servo->max_speed.dps) {
       ESP_LOGW(TAG, "Invalid %s angle or speed", servo->name);
       return;
     }
     ESP_LOGI(TAG, "Received CAN 0x%03" PRIX32 ": %s target %.2f deg at %.2f deg/s",
              id, servo->name, angle, velocity.dps);
-    servo_move_to_angle_with_speed(servo, angle, velocity);
+    const esp_err_t result = servo_move_to_angle_with_speed(servo, angle, velocity);
+    if (result != ESP_OK) {
+      ESP_LOGW(TAG, "%s PWM command rejected: %s", servo->name, esp_err_to_name(result));
+    } else {
+      publish_servo_pwm(index);
+    }
     return;
+  }
+}
+
+static bool s_hand_output_started;
+
+static void hand_motion_state(bool enabled) {
+  if (enabled && !s_hand_output_started) {
+    for (size_t index = 0; index < LIMB_ARR_LEN(s_servo_configs); ++index) {
+      const servo_config_t* servo = &s_servo_configs[index];
+#if CONFIG_AURORA_HAND_DEMO_HOME
+      servo_move_to_angle(servo, servo->min_angle);
+#else
+      servo_move_to_angle(servo, (servo->min_angle + servo->max_angle) / 2.0f);
+#endif
+      vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    s_hand_output_started = true;
+  } else if (!enabled && s_hand_output_started) {
+    for (size_t index = 0; index < LIMB_ARR_LEN(s_servo_configs); ++index) {
+      // Halt the active ramp and hold the last output rather than releasing a load.
+      ESP_ERROR_CHECK_WITHOUT_ABORT(servo_stop_motion(&s_servo_configs[index]));
+    }
   }
 }
 
 // Task to receive CAN messages and actuate servos accordingly
 static void can_rx_task([[maybe_unused]] void* pvParameter) {
-  ESP_LOGI(TAG, "Starting CAN rx task");
+  ESP_LOGI(TAG, "Hand CAN ready: wrist/fingers 0x260–0x265, commanded PWM reports 0x4A4");
+  size_t next_servo = 0;
+  TickType_t last_report = xTaskGetTickCount();
+  MotionSession session;
+  motion_session_init(&session, MOTION_HAND, hand_motion_state);
 
   while (true) {
     uint32_t rx_id = 0;
     uint8_t rx_data[CAN_MAX_MESSAGE_SIZE] = {0};
     uint8_t rx_len = 0;
 
-    esp_err_t err = can_receive(&rx_id, rx_data, &rx_len, portMAX_DELAY);
-    if (err != ESP_OK) {
+    const esp_err_t err = motion_session_receive(&session, &rx_id, rx_data, &rx_len);
+    if (err == ESP_OK && s_hand_output_started) {
+      handle_servo_command(rx_id, rx_data, rx_len);
+    } else if (err != ESP_OK && err != ESP_ERR_TIMEOUT && err != ESP_ERR_NOT_FOUND) {
       ESP_LOGW(TAG, "Error receiving CAN message: %s", esp_err_to_name(err));
-      continue;
+      vTaskDelay(pdMS_TO_TICKS(50));
     }
-    handle_servo_command(rx_id, rx_data, rx_len);
+    const TickType_t now = xTaskGetTickCount();
+    if (s_hand_output_started && now - last_report >= pdMS_TO_TICKS(80)) {
+      publish_servo_pwm(next_servo);
+      next_servo = (next_servo + 1) % LIMB_ARR_LEN(s_hand_commands);
+      last_report = now;
+    }
   }
 }
 
@@ -271,11 +345,7 @@ void app_main() {
 
   // Initialize all servos
   ESP_LOGI(TAG, "Initializing servos...");
-#if CONFIG_AURORA_HAND_DEMO_HOME
-  ESP_ERROR_CHECK(servo_led_init_at_minimum(s_servo_configs, LIMB_ARR_LEN(s_servo_configs)));
-#else
-  ESP_ERROR_CHECK(servo_led_init(s_servo_configs, LIMB_ARR_LEN(s_servo_configs)));
-#endif
+  ESP_ERROR_CHECK(servo_led_init_idle(s_servo_configs, LIMB_ARR_LEN(s_servo_configs)));
   // vTaskDelay(pdMS_TO_TICKS(1000));
 
   // Initialize rotary encoder
@@ -289,13 +359,7 @@ void app_main() {
 
   // init CAN CX---------------
   {
-    const CanMsgFilter filter = {
-        .id = CAN_RECIPIENT_ROBOT_WRIST,
-        .ignore_mask = create_filter_mask(CAN_MESSAGE_TYPE_FILTER_ANY,
-                                          CAN_RECIPIENT_FILTER_EXACT,
-                                          CAN_GENERIC_FILTER_ANY),
-    };
-    esp_err_t err = can_init(CAN_TX_PIN, CAN_RX_PIN, CAN_BAUDRATE, &filter);
+    esp_err_t err = can_init(CAN_TX_PIN, CAN_RX_PIN, CAN_BAUDRATE, NULL);
     if (err) {
       ESP_LOGE(TAG, "Couldn't start can driver: %s", esp_err_to_name(err));
       abort();
@@ -316,7 +380,6 @@ void app_main() {
         ESP_LOGE(TAG, "CAN test failed: %s", esp_err_to_name(err));
     }
   }*/
-#if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
   {
     BaseType_t err = xTaskCreate(reenable_can_task, "reenable_can_task",
                                  1024 * 2 * 2, NULL, 6, NULL);
@@ -325,7 +388,6 @@ void app_main() {
       abort();
     }
   }
-#endif
 
   {
     BaseType_t err =

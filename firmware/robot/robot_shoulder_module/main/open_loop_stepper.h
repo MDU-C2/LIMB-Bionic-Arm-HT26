@@ -25,3 +25,5 @@ void open_loop_stepper_request_stop(ShoulderAxis index, uint32_t token);
 // The motor task owns the pulse generator, counter and position estimate.
 uint32_t open_loop_stepper_update(ShoulderAxis index);
 JointAngle open_loop_stepper_get_angle(ShoulderAxis index);
+int32_t open_loop_stepper_get_steps(ShoulderAxis index);
+float open_loop_stepper_get_scale(ShoulderAxis index);

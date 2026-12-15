@@ -5,6 +5,7 @@
 
 #include "driver/gpio.h"
 #include "driver/ledc.h"
+#include "esp_check.h"
 #include "esp_err.h"
 #include "hal/ledc_types.h"
 #include "limb_utils.h"
@@ -50,7 +51,7 @@ uint16_t angle_to_pulse_width(const servo_config_t* servo, float angle_deg) {
 
 // Initialize all servos
 static esp_err_t servo_led_init_impl(const servo_config_t* servos, size_t servos_size,
-                                    bool start_at_minimum) {
+                                    bool start_at_minimum, bool drive_at_boot) {
   if (servos_size > LIMB_ARR_LEN(s_servo_configs)) {
     ESP_LOGE(TAG, "Tried to initialize more servos than are supported (%u)",
              LIMB_ARR_LEN(s_servo_configs));
@@ -85,12 +86,12 @@ static esp_err_t servo_led_init_impl(const servo_config_t* servos, size_t servos
     vTaskDelay(pdMS_TO_TICKS(10));
   }
 
-  ledc_fade_func_install(0);
+  ESP_RETURN_ON_ERROR(ledc_fade_func_install(0), TAG, "Install servo fade driver");
 
   ESP_LOGI(TAG, "All channels configured, setting initial positions");
 
   // The hand demo uses logical minimum as its wrist reference.
-  for (int i = 0; i < servos_size; i++) {
+  for (size_t i = 0; drive_at_boot && i < servos_size; i++) {
     const servo_config_t* servo = &servos[i];
     const float initial_angle = start_at_minimum
                                     ? servo->min_angle
@@ -110,11 +111,15 @@ static esp_err_t servo_led_init_impl(const servo_config_t* servos, size_t servos
 }
 
 esp_err_t servo_led_init(const servo_config_t* servos, size_t servos_size) {
-  return servo_led_init_impl(servos, servos_size, false);
+  return servo_led_init_impl(servos, servos_size, false, true);
+}
+
+esp_err_t servo_led_init_idle(const servo_config_t* servos, size_t servos_size) {
+  return servo_led_init_impl(servos, servos_size, false, false);
 }
 
 esp_err_t servo_led_init_at_minimum(const servo_config_t* servos, size_t servos_size) {
-  return servo_led_init_impl(servos, servos_size, true);
+  return servo_led_init_impl(servos, servos_size, true, true);
 }
 
 /* Christian Mokhtar, Majd */
@@ -135,42 +140,64 @@ static void cancel_servo_fade(const servo_config_t* servo) {
 #endif
 }
 
-void servo_move_to_angle_with_speed(const servo_config_t* servo, float angle,
+uint16_t servo_read_pulse_us(const servo_config_t* servo) {
+  const uint32_t pulse = duty_to_us(ledc_get_duty(LEDC_LOW_SPEED_MODE, servo->ledc_channel));
+  return (uint16_t)LIMB_CLAMP(pulse, SERVO_MIN_US, SERVO_MAX_US);
+}
+
+esp_err_t servo_jog_pulse(const servo_config_t* servo, bool increase, bool expanded) {
+#if SOC_LEDC_SUPPORT_FADE_STOP
+  const esp_err_t stopped = servo_stop_motion(servo);
+  if (stopped != ESP_OK) {
+    return stopped;
+  }
+#endif
+  // Keep the command relative to the current PWM, including after widening the range.
+  const int current = servo_read_pulse_us(servo);
+  const int lower = expanded ? SERVO_MIN_US : (int)servo->min_pulse_us;
+  const int upper = expanded ? SERVO_MAX_US : (int)servo->max_pulse_us;
+  if ((increase && current >= upper) || (!increase && current <= lower)) {
+    return ESP_OK;
+  }
+  const int target = increase ? MIN(current + 10, upper) : MAX(current - 10, lower);
+  return ledc_set_duty_and_update(LEDC_LOW_SPEED_MODE, servo->ledc_channel, us_to_duty(target), 0);
+}
+
+esp_err_t servo_move_to_angle_with_speed(const servo_config_t* servo, float angle,
                                     AngularVelocity speed) {
   const AngularVelocity clamped_speed = {MIN(speed.dps, servo->max_speed.dps)};
   const float clamped_angle =
       LIMB_CLAMP(angle, servo->min_angle, servo->max_angle);
 
+  // Stop the previous fade before reading the PWM used for the next ramp.
+#if SOC_LEDC_SUPPORT_FADE_STOP
+  ESP_RETURN_ON_ERROR(servo_stop_motion(servo), TAG, "Stop previous servo ramp");
+#endif
   // We find the current angle based on the current duty.
   const uint32_t current_duty =
       ledc_get_duty(LEDC_LOW_SPEED_MODE, servo->ledc_channel);
   const uint16_t current_us = duty_to_us(current_duty);
   const float current_angle = pulse_width_to_angle(servo, current_us);
 
-  const float abs_angle_diff = fabsf(clamped_angle - current_angle);
-  // Don't move if we're close to the angle.
-  const float deadband = 0.5F;
-  if (abs_angle_diff < deadband) {
-    return;
+  const uint16_t us = angle_to_pulse_width(servo, clamped_angle);
+  const uint32_t duty = us_to_duty(us);
+  if (duty == current_duty) {
+    return ESP_OK;
   }
+  const float abs_angle_diff = fabsf(clamped_angle - current_angle);
   const float duration_ms = abs_angle_diff / clamped_speed.dps * 1000.F;
   if (!isfinite(duration_ms) || duration_ms > INT_MAX / 2) {
     ESP_LOGW(TAG, "Servo travel time is out of range");
-    return;
+    return ESP_ERR_INVALID_ARG;
   }
   const int time_to_move_ms = (int)fmaxf(1.F, duration_ms);
 
   const ledc_channel_t channel = servo->ledc_channel;
-
-  const uint16_t us = angle_to_pulse_width(servo, clamped_angle);
-  const uint32_t duty = us_to_duty(us);
-
-  // Since we're starting a new fade, we stop the previous fade in case it's
-  // not done yet.
-  cancel_servo_fade(servo);
-  ESP_ERROR_CHECK_WITHOUT_ABORT(ledc_set_fade_time_and_start(
-      LEDC_LOW_SPEED_MODE, channel, duty, time_to_move_ms, LEDC_FADE_NO_WAIT));
-  ESP_LOGI(TAG, "%s -> %f° (%u us)", servo->name, angle, us);
+  ESP_RETURN_ON_ERROR(ledc_set_fade_time_and_start(
+      LEDC_LOW_SPEED_MODE, channel, duty, time_to_move_ms, LEDC_FADE_NO_WAIT),
+      TAG, "Start servo ramp");
+  ESP_LOGI(TAG, "%s -> %f° (%u us)", servo->name, clamped_angle, us);
+  return ESP_OK;
 }
 
 void servo_fade_to_angle(const servo_config_t* servo, float angle,

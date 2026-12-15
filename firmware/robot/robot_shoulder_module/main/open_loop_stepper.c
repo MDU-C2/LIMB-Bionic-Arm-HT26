@@ -1,6 +1,7 @@
 /* Oskar Lind, Majd, Christian Mokhtar */
 #include "open_loop_stepper.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -41,8 +42,6 @@ typedef struct {
   rmt_symbol_word_t pulses[MAX_BURST_STEPS];
   JointAngle starting_angle;
   float steps_per_degree;
-  int min_steps;
-  int max_steps;
   int position_steps;
   int burst_steps;
   TickType_t burst_start;
@@ -67,21 +66,10 @@ void open_loop_stepper_init(ShoulderAxis index,
   axis->steps_per_degree =
       config->steps_per_rev * microsteps * config->gear_ratio / 360.0f;
   const Encoder* encoder = &config->encoder;
-  const float first_limit = to_joint_angle(encoder, encoder->min_encoder_angle).degree;
-  const float second_limit = to_joint_angle(encoder, encoder->max_encoder_angle).degree;
-  if (!isfinite(first_limit) || !isfinite(second_limit) ||
-      !isfinite(axis->steps_per_degree) || axis->steps_per_degree <= 0.0f ||
+  if (!isfinite(axis->steps_per_degree) || axis->steps_per_degree <= 0.0f ||
       !isfinite(starting_angle.degree) ||
       encoder->joint_angle_to_encoder_angle_ratio <= 0.0f) {
     ESP_LOGE(TAG, "Invalid calibration or starting angle for axis %d", index);
-    abort();
-  }
-  axis->min_steps = (int)ceilf((fminf(first_limit, second_limit) -
-                                starting_angle.degree) * axis->steps_per_degree);
-  axis->max_steps = (int)floorf((fmaxf(first_limit, second_limit) -
-                                 starting_angle.degree) * axis->steps_per_degree);
-  if (axis->min_steps > 0 || axis->max_steps < 0) {
-    ESP_LOGE(TAG, "Starting angle for axis %d is outside its joint limits", index);
     abort();
   }
   s_commands[index].target_angle = starting_angle;
@@ -154,6 +142,14 @@ JointAngle open_loop_stepper_get_angle(ShoulderAxis index) {
                       (float)axis->position_steps / axis->steps_per_degree};
 }
 
+int32_t open_loop_stepper_get_steps(ShoulderAxis index) {
+  return s_axes[index].position_steps;
+}
+
+float open_loop_stepper_get_scale(ShoulderAxis index) {
+  return s_axes[index].steps_per_degree;
+}
+
 // Account for edges emitted by a completed or interrupted transmission.
 static esp_err_t record_burst(OpenLoopAxis* axis, bool completed) {
   int count;
@@ -199,13 +195,12 @@ static void disable_axis(OpenLoopAxis* axis, esp_err_t reason) {
 // Ramp toward a quantized joint target and retain sub-step movement between ticks.
 static int plan_burst(OpenLoopAxis* axis, JointAngle current,
                        const OpenLoopCommand* command) {
-  const float min_angle = axis->starting_angle.degree +
-      (float)axis->min_steps / axis->steps_per_degree;
-  const float max_angle = axis->starting_angle.degree +
-      (float)axis->max_steps / axis->steps_per_degree;
-  const float target_angle = LIMB_CLAMP(command->target_angle.degree, min_angle, max_angle);
-  const int target_steps = (int)lroundf((target_angle - axis->starting_angle.degree) *
-                                        axis->steps_per_degree);
+  // Bound the counter representation independently of the desktop travel setting.
+  const double requested = ((double)command->target_angle.degree - axis->starting_angle.degree) *
+      axis->steps_per_degree;
+  const int step_limit = INT_MAX / 2;
+  const int target_steps = (int)lround(fmin(fmax(requested, -step_limit), step_limit));
+  const float target_angle = axis->starting_angle.degree + (float)target_steps / axis->steps_per_degree;
   const int remaining = target_steps - axis->position_steps;
   if (remaining == 0 || command->speed.dps <= 0.0f) {
     axis->encoder_velocity.dps = 0.0f;

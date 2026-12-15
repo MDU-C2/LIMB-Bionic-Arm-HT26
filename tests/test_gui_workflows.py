@@ -341,7 +341,7 @@ class NativeWorkflowTests(unittest.TestCase):
             self.assertEqual(json.loads(send.call_args.args[1]), {**pause, "command": "resume-can"})
             self.assertIsNone(motor.process.poll())
 
-    def test_motor_panel_reconnects_in_place_and_requires_a_new_zero(self):
+    def test_motor_panel_reconnects_without_replaying_and_can_use_boot_reference(self):
         panel = tk.Toplevel(self.root)
         panel.withdraw()
         self.addCleanup(lambda: panel.destroy() if panel.winfo_exists() else None)
@@ -351,6 +351,7 @@ class NativeWorkflowTests(unittest.TestCase):
             connection.shutdown.return_value = True
             connection.drain.side_effect = [
                 iter(({"event": "ready", "version": 4, "can_state": "ERROR-ACTIVE"},
+                      {"event": "motion_session", "state": "enabled"},
                       {"event": "angle", "axis": "elbow", "angle": 4.0})),
                 *[iter(()) for _ in range(40)],
             ]
@@ -379,9 +380,123 @@ class NativeWorkflowTests(unittest.TestCase):
                 self.pump(lambda: connect.call_count == 2 and zero.instate(["!disabled"]))
                 self.assertTrue(panel.winfo_exists())
                 self.assertEqual(target.get(), "2")
-                self.assertTrue(send.instate(["disabled"]))
+                self.assertTrue(send.instate(["!disabled"]))
                 second.send.assert_not_called()
+                send.invoke()
+                self.assertEqual(second.send.call_args.kwargs["target"], -2.0)
+
+            with patch.object(panel, "mainloop", side_effect=exercise):
+                motor_test.main()
+
+    def test_teach_elbow_limits_survive_setting_a_movement_zero(self):
+        from aurora.robot import motor_test, taught_limits
+
+        panel = tk.Toplevel(self.root)
+        panel.withdraw()
+        self.addCleanup(lambda: panel.destroy() if panel.winfo_exists() else None)
+        connection = Mock()
+        connection.process.poll.return_value = None
+        connection.shutdown.return_value = True
+        angle = [0.0]
+        connection.drain.side_effect = lambda **_: iter((
+            {"event": "ready", "version": 5, "can_state": "ERROR-ACTIVE"},
+            {"event": "motion_session", "state": "enabled"},
+            {"event": "joint_steps", "axis": "elbow", "count": int(angle[0] * 250), "steps_per_degree": 250},
+            {"event": "angle", "axis": "elbow", "angle": angle[0]},
+        ))
+        with (
+            patch("aurora.robot.motor_test.tk.Tk", return_value=panel),
+            patch("aurora.robot.motor_test.RemoteBench", return_value=connection),
+            patch("aurora.robot.motor_test.enable_ctrl_break_as_interrupt"),
+            patch("aurora.robot.motor_test.messagebox.askyesno", return_value=True),
+            patch.object(taught_limits, "PROFILE_PATH", self.trial.parent / "test-robot-limits.json"),
+            patch("sys.argv", ["motor_test", "--live", "--manual-zero", "--host", "teaching@orin",
+                               "--verified", "elbow"]),
+        ):
+            def exercise():
+                zero = button(panel, "Set current pose as 0°")
+                self.pump(lambda: zero.instate(["!disabled"]))
+                button(panel, "Teach limits…").invoke()
                 zero.invoke()
+                save = button(panel, "Save entered limits")
+                entries = [item for item in save.master.winfo_children() if isinstance(item, ttk.Entry)]
+                entries[0].insert(0, "0")
+                entries[1].insert(0, "4")
+                save.invoke()
+                self.assertEqual(taught_limits.load_profile("teaching@orin", "can0"), {"elbow": [0, 4]})
+                angle[0] = -1
+                reading = panel.grid_slaves(row=2, column=1)[0]
+                self.pump(lambda: "+250 steps" in reading.cget("text"))
+                zero.invoke()
+                target = panel.grid_slaves(row=2, column=2)[0]
+                send = button(panel, "SEND ENTERED TARGETS")
+                units = next(child for child in panel.winfo_children()
+                             if any(isinstance(item, ttk.Checkbutton) and item.cget("text") == "Arm targets in steps"
+                                    for item in child.winfo_children()))
+                next(item for item in units.winfo_children() if isinstance(item, ttk.Checkbutton)).invoke()
+                target.insert(0, "-250")
+                self.assertTrue(send.instate(["disabled"]))
+                target.delete(0, "end")
+                target.insert(0, "250")
+                self.assertTrue(send.instate(["!disabled"]))
+                send.invoke()
+                self.assertEqual(connection.send.call_args.kwargs["target"], -2.0)
+                self.assertEqual(connection.send.call_args.kwargs["target_steps"], -500)
+                button(panel, "Done").invoke()
+
+            with patch.object(panel, "mainloop", side_effect=exercise):
+                motor_test.main()
+
+    def test_timed_hand_control_works_without_optional_pwm_reports(self):
+        from aurora.robot import motor_test
+
+        panel = tk.Toplevel(self.root)
+        panel.withdraw()
+        self.addCleanup(lambda: panel.destroy() if panel.winfo_exists() else None)
+        connection = Mock()
+        connection.process.poll.return_value = None
+        connection.shutdown.return_value = True
+        events = iter(({"event": "ready", "version": 5, "can_state": "ERROR-ACTIVE"},))
+        enabled_event = {"event": "motion_session", "state": "enabled"}
+        connection.drain.return_value = events
+        with (
+            patch("aurora.robot.motor_test.tk.Tk", return_value=panel),
+            patch("aurora.robot.motor_test.RemoteBench", return_value=connection),
+            patch("aurora.robot.motor_test.enable_ctrl_break_as_interrupt"),
+            patch("aurora.robot.motor_test.load_profile", return_value={}),
+            patch("sys.argv", ["motor_test", "--live", "--manual-zero", "--host", "robot@orin",
+                               "--verified", "wrist", "index", "middle"]),
+        ):
+            def exercise():
+                open_hand = button(panel, "Open hand")
+                self.pump(lambda: button(panel, "Enable motion").instate(["!disabled"]))
+                self.assertTrue(open_hand.instate(["disabled"]))
+                connection.drain.return_value = iter((enabled_event,))
+                self.pump(lambda: open_hand.instate(["!disabled"]))
+                open_hand.invoke()
+                self.assertEqual(connection.send.call_args.args, ("pose",))
+                self.assertEqual(connection.send.call_args.kwargs["targets"], [
+                    {"axis": "index", "target": 0.0, "speed": 25.0},
+                    {"axis": "middle", "target": 0.0, "speed": 25.0},
+                ])
+                wrist_row = 2 + 4
+                panel.grid_slaves(row=wrist_row, column=2)[0].insert(0, "20")
+                button(panel, "SEND ENTERED TARGETS").invoke()
+                connection.send.assert_called_with("move", axis="wrist", target=20.0, speed=25.0)
+                connection.drain.return_value = iter((
+                    *({"event": "stopped", "axis": axis, "reason": "Timed servo STOP submitted"}
+                      for axis in ("wrist", "index", "middle")),
+                    {"event": "servo_pwm", "axis": "wrist", "pulse": 1500, "lower": 500, "upper": 2500},
+                    {"event": "servo_pwm", "axis": "index", "pulse": 1900, "lower": 1100, "upper": 1900},
+                    {"event": "servo_pwm", "axis": "middle", "pulse": 1700, "lower": 800, "upper": 1700},
+                ))
+                reading = panel.grid_slaves(row=wrist_row, column=1)[0]
+                self.pump(lambda: "70.0° output" in reading.cget("text"))
+                button(panel, "Set current pose as 0°").invoke()
+                self.assertEqual(reading.cget("text"), "0.00°")
+                panel.grid_slaves(row=wrist_row, column=2)[0].insert(0, "-10")
+                button(panel, "SEND ENTERED TARGETS").invoke()
+                connection.send.assert_called_with("move", axis="wrist", target=60.0, speed=25.0)
 
             with patch.object(panel, "mainloop", side_effect=exercise):
                 motor_test.main()

@@ -29,12 +29,18 @@ Both standalone pulse tests boot idle with the tracked configuration.
 Use **Robot** on the PC for firmware and bench checks. The [Orin guide](../../docs/orin.md)
 covers the offline CAN kit and the local connection. Use **Elbow echo test (test firmware)**
 with `elbow_can_test`. **Open AURORA motor panel** uses estimated angles and
-enables the axes that report feedback after **Set current pose as 0°**.
+enables axes as their feedback arrives. **Set current pose as 0°** is optional.
 Confirm STOP at the joint, with a physical power cutoff within reach.
 
+The shoulder, elbow and hand boot with motion disabled. The live motor panel
+and demo establish a fresh CAN session with **Enable motion**. The first hand
+enable applies its configured startup pose. A bus-off or expired session stops
+the current move without replaying it on reconnect.
+
 The open-loop shoulder and elbow projects echo four-byte STOP tokens. The
-elbow echoes the token when it latches STOP. A pulse burst already in flight
-can finish. The hand project accepts a STOP for the wrist,
+elbow can finish a STEP burst already in flight. Its next fresh target can
+start motion after a clean STOP. A STEP transmitter failure still requires
+restoring the reference and restarting the board. The hand project accepts a STOP for the wrist,
 each finger, or all fingers. With `AURORA_HAND_DEMO_HOME` enabled, the hand
 and wrist initialize at their configured logical minima. Verify what that
 means on the assembled hand before powering its motors.

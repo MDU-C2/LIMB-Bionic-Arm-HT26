@@ -17,7 +17,7 @@ from threading import Thread
 
 from aurora.paths import RESOURCE_DIRECTORY
 from aurora.recording.common import enable_ctrl_break_as_interrupt
-from aurora.robot.can_protocol import AXES, MOTOR_AXES, SERVO_AXES
+from aurora.robot.can_protocol import AXES, MOTOR_AXES
 from aurora.robot.orin_bundle import bundle_bytes
 from aurora.robot.ssh_password import PasswordPrompt, read_password
 
@@ -206,7 +206,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from zipfile import ZipFile
 
-live = sys.argv[2] == "bench"
+live = sys.argv[2] in {"bench", "demo"}
 session = (Path.home() / ".aurora-motor-panel.lock").open("a") if live else nullcontext()
 with session as lock:
     if live:
@@ -311,7 +311,7 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
             raise ValueError("Invalid offline kit checksum.")
         command.extend([host, "python3", "-c", shlex.quote(ORIN_INSTALL_SCRIPT), digest])
         return command
-    if action in {"status", "feedback"} or (action == "bench" and set(axes) & SERVO_AXES.keys()):
+    if action in {"status", "feedback", "demo", "bench"}:
         kit = base64.b64encode(bundle_bytes()).decode("ascii")
         command.extend([
             host, "python3", "-c", shlex.quote(ORIN_POSE_SCRIPT), kit,

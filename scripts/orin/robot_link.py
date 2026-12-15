@@ -20,20 +20,30 @@ from collections import Counter
 from time import monotonic, sleep
 
 from can_protocol import (
-    ADJUSTABLE_LIMITS_PROTOCOL_VERSION,
     ARRIVAL_TOLERANCE_DEG,
     AXES,
+    CAN_FEEDBACK_WARNING_EXIT,
     DEFAULT_JOINT_SPEED_DPS,
+    ELBOW_BLOCKED_STATES,
+    ELBOW_STATE_ID,
+    ELBOW_STATES,
     FEEDBACK_TIMEOUT,
     MAX_ABS_TARGET_DEG,
     MOTOR_AXES,
     SERVO_AXES,
     SERVO_LIMITS,
+    SERVO_JOG_ID,
+    SERVO_JOG_PROTOCOL_VERSION,
+    SERVO_PWM_ID,
+    SERVO_PWM_RANGE,
+    STEP_COUNT_IDS,
     BenchMotion,
     joint_limits,
     move_timeout,
     payload,
+    servo_jog_payload,
     servo_payload,
+    to_can_angle,
 )
 from demo_sequence import (
     DEMO_AXES,
@@ -66,9 +76,123 @@ FINGER_AXES = frozenset(SERVO_AXES) - {"wrist"}
 TEMPORARY_TX_ERRORS = {errno.EAGAIN, errno.EWOULDBLOCK, errno.ENOBUFS}
 
 
+MOTION_CONTROL_IDS = (0x23E, 0x25E, 0x27E)
+MOTION_REPORT_IDS = (0x4AA, 0x4AB, 0x4AC)
+MOTION_BOARD_NAMES = ("shoulder", "elbow", "hand")
+PROTECTED_MOVES = (0x220, 0x221, 0x222, 0x240, 0x260, 0x261, 0x262, 0x263, 0x264, 0x265, 0x270)
+
+
+def motion_board(axis):
+    if axis == "elbow":
+        return 1
+    return 2 if axis in SERVO_AXES else 0
+
+
+class MotionSessionTransport:
+    # Motion uses the fresh per-board session. Raw STOP remains available.
+
+    def __init__(self, transmit, axes, publish):
+        self.transmit = transmit
+        self.boards = sorted({motion_board(axis) for axis in axes})
+        self.publish = publish
+        self.reports = {}
+        self.tokens = {}
+        self.confirming = set()
+        self.ready = False
+        self.deadline = 0.0
+        self.next_keepalive = 0.0
+
+    def _control(self, board, operation, token):
+        self.transmit(MOTION_CONTROL_IDS[board], bytes((operation,)) + token.to_bytes(3, "little"))
+
+    def enable(self, now):
+        if self.tokens:
+            raise ValueError("Motion is already enabled or waiting for the ESP32s.")
+        expected = {}
+        for board in self.boards:
+            token, enabled, stamp = self.reports.get(board, (0, False, -math.inf))
+            if now - stamp >= 0.8 or enabled:
+                raise ValueError(
+                    f"Waiting for a fresh disabled state from the {MOTION_BOARD_NAMES[board]} ESP32. "
+                    "All selected boards need the motion-session firmware."
+                )
+            expected[board] = token
+        self.tokens = expected
+        self.deadline = now + 1.0
+        self.next_keepalive = now + 0.2
+        self.publish("motion_session", state="enabling")
+        for board, token in expected.items():
+            self._control(board, 1, token)
+
+    def disable(self):
+        tokens, self.tokens = self.tokens, {}
+        self.confirming.clear()
+        self.ready = False
+        self.publish("motion_session", state="disabled")
+        for board, token in tokens.items():
+            self._control(board, 3, token)
+
+    def observe(self, frame, now):
+        if len(frame) != FRAME.size:
+            return
+        ident, size, data = FRAME.unpack(frame)
+        if ident not in MOTION_REPORT_IDS or size != 5 or data[0] != 2 or data[1] > 2:
+            return
+        board = MOTION_REPORT_IDS.index(ident)
+        token = int.from_bytes(data[2:5], "little")
+        if not token:
+            return
+        state = data[1]
+        self.reports[board] = token, state, now
+        if board in self.tokens and board not in self.confirming and state == 2:
+            self.tokens[board] = token
+            self.confirming.add(board)
+            if self.confirming == self.tokens.keys():
+                for participant, challenge in self.tokens.items():
+                    self._control(participant, 2, challenge)
+            return
+        if board in self.tokens and (token != self.tokens[board] or (self.ready and state != 1)):
+            self.ready = False
+            raise RuntimeError(f"{MOTION_BOARD_NAMES[board].capitalize()} ESP32 lost its motion session. Reopen the panel to enable again.")
+        if self.tokens and not self.ready and self.confirming == self.tokens.keys() and all(
+            self.reports.get(board, (0, 0, 0))[:2] == (expected, 1)
+            for board, expected in self.tokens.items()
+        ):
+            self.ready = True
+            self.publish("motion_session", state="enabled")
+
+    def tick(self, now):
+        if not self.tokens:
+            return
+        if self.ready:
+            if any(now - self.reports[board][2] >= 0.8 for board in self.tokens):
+                self.ready = False
+                raise RuntimeError("An ESP32 stopped reporting its motion session. Reopen the panel to enable again.")
+        elif now >= self.deadline:
+            self.disable()
+            self.publish("error", message="Motion enable timed out. Check that all ESP32s report the updated firmware.")
+            return
+        if now >= self.next_keepalive:
+            if self.confirming == self.tokens.keys():
+                for board in self.boards:
+                    self._control(board, 2, self.tokens[board])
+            self.next_keepalive = now + 0.2
+
+    def __call__(self, ident, data):
+        if ident in PROTECTED_MOVES:
+            if not self.ready:
+                raise ValueError("Enable motion in AURORA before sending a target.")
+            board = 0 if ident <= 0x222 else 1 if ident == 0x240 else 2
+            ident = CAN_EFF_FLAG | (self.tokens[board] << 5) | PROTECTED_MOVES.index(ident)
+        self.transmit(ident, data)
+
+
 def bind_feedback_socket(bus, interface, axes, extra_ids=()):
     """Receive only selected joint data frames and controller bus-off events."""
     identifiers = [AXES[key][3] for key in axes if key in AXES]
+    identifiers.extend(STEP_COUNT_IDS[key] for key in axes if key in STEP_COUNT_IDS)
+    if "elbow" in axes:
+        identifiers.append(ELBOW_STATE_ID)
     filters = b"".join(
         struct.pack("=II", ident, STANDARD_DATA_MASK) for ident in (*identifiers, *extra_ids)
     )
@@ -85,14 +209,17 @@ class ConfirmedCanTransmitter:
         self.interface = interface
         self.pending = None
         self.next_send = 0.0
-        self.servo_ids = {FINGER_STOP}
-        ids = {FINGER_STOP}
+        self.servo_ids = {FINGER_STOP, SERVO_JOG_ID}
+        ids = {FINGER_STOP, *MOTION_CONTROL_IDS}
+        if any(axis in SERVO_AXES for axis in axes):
+            ids.add(SERVO_JOG_ID)
         for axis in axes:
             move_id, stop_id = MOTOR_AXES[axis][1:3]
             ids.update((move_id, stop_id))
             if axis in SERVO_AXES:
                 self.servo_ids.update((move_id, stop_id))
         filters = b"".join(struct.pack("=II", ident, STANDARD_DATA_MASK) for ident in sorted(ids))
+        filters += struct.pack("=II", CAN_EFF_FLAG, CAN_EFF_FLAG | CAN_RTR_FLAG)
         bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_FILTER, filters)
         bus.setsockopt(socket.SOL_CAN_RAW, socket.CAN_RAW_RECV_OWN_MSGS, 1)
         bus.bind((interface,))
@@ -145,6 +272,42 @@ def is_bus_off(frame):
     return ident & (CAN_ERR_FLAG | CAN_ERR_BUSOFF) == (CAN_ERR_FLAG | CAN_ERR_BUSOFF)
 
 
+def decode_elbow_state(frame):
+    if len(frame) == FRAME.size:
+        ident, size, data = FRAME.unpack(frame)
+        if ident == ELBOW_STATE_ID and size in (1, 5) and data[0] in ELBOW_STATES:
+            steps = struct.unpack_from("<i", data, 1)[0] if size == 5 else None
+            return ELBOW_STATES[data[0]], steps
+    return None
+
+
+def decode_step_count(frame):
+    if len(frame) != FRAME.size:
+        return None
+    ident, size, data = FRAME.unpack(frame)
+    if size != 8:
+        return None
+    for axis, step_id in STEP_COUNT_IDS.items():
+        if ident == step_id:
+            count, scale = struct.unpack("<if", data)
+            if math.isfinite(scale) and scale > 0:
+                return axis, count, scale
+    return None
+
+
+def decode_servo_pwm(frame):
+    if len(frame) != FRAME.size:
+        return None
+    ident, size, data = FRAME.unpack(frame)
+    if ident != SERVO_PWM_ID or size != 7:
+        return None
+    channel, pulse, lower, upper = struct.unpack_from("<BHHH", data)
+    low, high = SERVO_PWM_RANGE
+    if channel < len(SERVO_AXES) and low <= pulse <= high and low <= lower < upper <= high:
+        return tuple(SERVO_AXES)[channel], pulse, lower, upper
+    return None
+
+
 def decode_angle(frame):
     if len(frame) != FRAME.size:
         return None
@@ -166,21 +329,50 @@ class Bench:
         self.emit = emit
         self.heartbeat = now
         self.feedback = {}
+        self.step_feedback = {}
         self.active = {}
         self.servo_deadlines = {}
+        self.elbow_report = None
         self.pose_axes = set()
         self.reported_at = {}
 
     def receive(self, frame, now):
         if is_bus_off(frame):
             raise RuntimeError("CAN controller entered BUS-OFF. Resume with a new bench session.")
+        elbow_report = decode_elbow_state(frame)
+        if elbow_report is not None and "elbow" in self.axes:
+            if elbow_report != self.elbow_report:
+                self.elbow_report = elbow_report
+                state, steps = elbow_report
+                if steps is None:
+                    self.emit("elbow_state", state=state)
+                else:
+                    self.emit("elbow_state", state=state, steps=steps)
+            return
+        steps = decode_step_count(frame)
+        if steps is not None:
+            axis, count, scale = steps
+            if axis in self.axes:
+                self.step_feedback[axis] = scale, now
+                self.emit("joint_steps", axis=axis, count=count, steps_per_degree=scale)
+                motion = self.active.get(axis)
+                if motion is not None and motion.target_steps == count:
+                    del self.active[axis]
+                    self.emit("reached", axis=axis, angle=count / scale, target=motion.target)
+            return
+        servo = decode_servo_pwm(frame)
+        if servo is not None:
+            axis, pulse, lower, upper = servo
+            if axis in self.axes:
+                self.emit("servo_pwm", axis=axis, pulse=pulse, lower=lower, upper=upper)
+            return
         decoded = decode_angle(frame)
         if decoded is None or decoded[0] not in self.axes:
             return
         key, angle = decoded
         self.feedback[key] = (angle, now)
         motion = self.active.get(key)
-        reached = motion is not None and motion.reached(angle, now)
+        reached = motion is not None and motion.target_steps is None and motion.reached(angle, now)
         if reached or now - self.reported_at.get(key, -math.inf) >= 0.1:
             self.reported_at[key] = now
             self.emit("angle", axis=key, angle=angle)
@@ -208,6 +400,10 @@ class Bench:
             except OSError as error:
                 print(f"STOP transmission failed for {key}: {error}", file=sys.stderr, flush=True)
 
+    def check_elbow_state(self):
+        if self.elbow_report and self.elbow_report[0] in ELBOW_BLOCKED_STATES:
+            raise ValueError(f"Elbow reports {self.elbow_report[0]}. Restore its reference before restarting the elbow ESP32.")
+
     def prepare_move(self, data, now):
         key = data.get("axis")
         if not isinstance(key, str) or key not in self.axes:
@@ -222,6 +418,8 @@ class Bench:
         if key in SERVO_AXES:
             body = servo_payload(key, target, speed)
             return key, body, None, move_timeout(SERVO_LIMITS[key][0], speed)
+        if key == "elbow":
+            self.check_elbow_state()
         angle, stamp = self.feedback.get(key, (math.nan, -math.inf))
         if now - stamp >= FEEDBACK_TIMEOUT or not math.isfinite(angle):
             raise ValueError("Waiting for fresh joint feedback")
@@ -233,7 +431,14 @@ class Bench:
         if abs(angle) > travel and abs(target) >= abs(angle):
             raise ValueError("The target must move the joint back inside the selected range")
         timeout = move_timeout(abs(target - angle), speed)
-        return key, body, BenchMotion(angle, target, now, timeout), timeout
+        target_steps = data.get("target_steps")
+        if target_steps is not None:
+            scale, stamp = self.step_feedback.get(key, (0.0, -math.inf))
+            if now - stamp >= FEEDBACK_TIMEOUT:
+                raise ValueError(f"{AXES[key][0]}: waiting for fresh STEP reports.")
+            if type(target_steps) is not int or abs(target * scale - target_steps) > 0.1:
+                raise ValueError("STEP count does not match the joint target.")
+        return key, body, BenchMotion(angle, target, now, timeout, target_steps=target_steps), timeout
 
     def submit_move(self, command, now):
         key, body, motion, timeout = command
@@ -284,6 +489,14 @@ class Bench:
             self.stop(key)
             self.emit("stopped", axis=key, reason="STOP frame submitted")
             return True
+        if operation == "servo_jog":
+            if key not in SERVO_AXES or now - self.heartbeat >= HEARTBEAT_TIMEOUT:
+                raise ValueError("Servo jog is unavailable.")
+            if key in self.servo_deadlines:
+                raise ValueError("Stop the timed servo move before jogging PWM.")
+            body = servo_jog_payload(key, data.get("direction"), data.get("expanded"))
+            self.transmit(SERVO_JOG_ID, body)
+            return True
         if operation != "move":
             raise ValueError("Unknown bench command")
         command = self.prepare_move(data, now)
@@ -298,6 +511,8 @@ class Bench:
             reason = None
             if now - stamp >= FEEDBACK_TIMEOUT:
                 reason = f"Feedback timeout: last angle {angle:.2f}° from boot, {now - stamp:.1f}s old"
+            elif motion.target_steps is not None and now - self.step_feedback[key][1] >= FEEDBACK_TIMEOUT:
+                reason = "Feedback timeout: no fresh STEP count"
             elif now - motion.started_at >= motion.timeout:
                 reason = motion.timeout_reason(angle)
             if reason:
@@ -360,6 +575,7 @@ class DemoBench(Bench):
             raise ValueError("Start a fresh demo session after restoring the reference pose.")
         if now - self.heartbeat >= HEARTBEAT_TIMEOUT:
             return False
+        self.check_elbow_state()
         for axis in DEMO_AXES:
             angle, stamp = self.feedback.get(axis, (math.nan, -math.inf))
             if now - stamp >= FEEDBACK_TIMEOUT:
@@ -371,7 +587,7 @@ class DemoBench(Bench):
             raise ValueError("Provide targets for each demo axis.")
         if any(type(value) not in (int, float) for value in targets.values()):
             raise ValueError("Targets must be numbers.")
-        self.steps = iter(tuple(build_sequence(targets)))
+        self.steps = iter(tuple(build_sequence(targets, data.get("finger_limits"))))
         self.used = True
         self.publish("progress", message="Demo started.")
         return True
@@ -416,7 +632,9 @@ class DemoBench(Bench):
         if kind == "move":
             try:
                 self.armed_axis = axis
-                super().command({"op": "move", "axis": axis, "target": target, "speed": 1.0}, now)
+                super().command(
+                    {"op": "move", "axis": axis, "target": to_can_angle(axis, target), "speed": 1.0}, now,
+                )
             except ValueError as error:
                 raise RuntimeError(f"{AXES[axis][0]}: {error}") from error
         elif kind == "stop":
@@ -495,23 +713,26 @@ def run_bench(interface, axes, *, demo=False):
     with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as can, socket.socket(
         socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW
     ) as tx_can:
-        bind_feedback_socket(can, interface, axes, STOP_ACK.values() if demo else ())
+        extra_ids = (*STOP_ACK.values(), SERVO_PWM_ID) if demo else (
+            (SERVO_PWM_ID,) if set(axes) & SERVO_AXES.keys() else ()
+        )
+        bind_feedback_socket(can, interface, axes, (*extra_ids, *MOTION_REPORT_IDS))
         can.setblocking(False)
         # A stalled SSH output pipe must not keep the bench open or delay STOP.
         os.set_blocking(sys.stdout.fileno(), False)
 
         tx_axes = (*axes, *SERVO_AXES) if demo else axes
         transmit = ConfirmedCanTransmitter(tx_can, interface, tx_axes)
-        bench = (DemoBench if demo else Bench)(axes, transmit, emit, monotonic())
+        session = MotionSessionTransport(transmit, tx_axes, emit)
+        bench = (DemoBench if demo else Bench)(tx_axes, session, emit, monotonic())
         source = sys.stdin.fileno()
         pending = b""
         waiting_after_bus_off = state == "BUS-OFF"
         try:
-            emit("ready", version=DEMO_PROTOCOL if demo else ADJUSTABLE_LIMITS_PROTOCOL_VERSION, can_state=state)
+            emit("ready", version=DEMO_PROTOCOL if demo else SERVO_JOG_PROTOCOL_VERSION,
+                 can_state=state, motion_interlock=True)
             while True:
                 inputs, _, _ = select.select([source, can], [], [], 0.1)
-                if not bench.tick(monotonic()):
-                    break
                 if can in inputs:
                     # Bound each drain so feedback cannot starve the desktop stop pipe.
                     for _ in range(100):
@@ -519,16 +740,21 @@ def run_bench(interface, axes, *, demo=False):
                             frame = can.recv(FRAME.size)
                         except BlockingIOError:
                             break
-                        if not demo and not (bench.active or bench.servo_deadlines) and is_bus_off(frame):
+                        if not demo and not (session.tokens or bench.active or bench.servo_deadlines) and is_bus_off(frame):
                             bench.feedback.clear()
                             bench.reported_at.clear()
                             if not waiting_after_bus_off:
                                 emit("feedback_lost", message="CAN entered BUS-OFF. Waiting for new feedback.")
                             waiting_after_bus_off = True
                             continue
-                        bench.receive(frame, monotonic())
+                        now = monotonic()
+                        session.observe(frame, now)
+                        bench.receive(frame, now)
                         if waiting_after_bus_off and bench.feedback:
                             waiting_after_bus_off = False
+                if not bench.tick(monotonic()):
+                    break
+                session.tick(monotonic())
                 if source in inputs:
                     block = os.read(source, 4096)
                     if not block:
@@ -541,16 +767,24 @@ def run_bench(interface, axes, *, demo=False):
                         command = None
                         try:
                             command = json.loads(line)
-                            if not demo and isinstance(command, dict) and command.get("op") in {"move", "pose"}:
+                            operation = command.get("op") if isinstance(command, dict) else None
+                            if operation in {"enable_motion", "move", "pose", "servo_jog", "start_demo"}:
+                                if operation != "enable_motion" and not session.ready:
+                                    raise ValueError("Enable motion in AURORA before sending a target.")
                                 current, current_rate, current_modes, _, _ = link_status(interface)
                                 if (current != "ERROR-ACTIVE" or current_rate != BITRATE
                                         or current_modes & {"LOOPBACK", "LISTEN-ONLY"}):
                                     raise ValueError(f"{interface} is {current}. Wait for ERROR-ACTIVE before moving.")
                                 require_transmit_progress(interface)
-                            if not bench.command(command, monotonic()):
+                            if operation == "enable_motion":
+                                session.enable(monotonic())
+                            elif operation == "disable_motion":
+                                bench.stop_active()
+                                session.disable()
+                            elif not bench.command(command, monotonic()):
                                 return
                         except (ValueError, OverflowError) as error:
-                            if isinstance(command, dict) and command.get("op") in {"move", "pose"}:
+                            if isinstance(command, dict) and command.get("op") in {"move", "pose", "servo_jog"}:
                                 targets = command.get("targets", []) if command["op"] == "pose" else [command]
                                 attempted = [
                                     item["axis"] for item in targets
@@ -566,7 +800,11 @@ def run_bench(interface, axes, *, demo=False):
                 raise RuntimeError(f"{interface} transmit queue is full{details}") from error
             raise
         finally:
-            bench.stop_active()
+            try:
+                bench.stop_active()
+            finally:
+                if session.tokens:
+                    session.disable()
 
 
 def print_can_snapshot(interface, heading):
@@ -599,6 +837,11 @@ def watch_feedback(interface, axes):
     state, rate, _, before, _ = print_can_snapshot(interface, "Before CAN capture")
     print(f"{interface}: {state} at {rate} bit/s. Listening for 3 seconds.", flush=True)
     observations = {key: [0, None, None] for key in axes}
+    servo_counts = Counter()
+    servo_readings = {}
+    step_counts = Counter()
+    step_readings = {}
+    elbow_state = None
     data_ids = Counter()
     errors = Counter()
     samples = {}
@@ -628,6 +871,17 @@ def watch_feedback(interface, axes):
                 bus_off |= is_bus_off(frame)
                 continue
             data_ids[ident, size] += 1
+            elbow_state = decode_elbow_state(frame) or elbow_state
+            step_report = decode_step_count(frame)
+            if step_report is not None:
+                axis, count, scale = step_report
+                step_counts[axis] += 1
+                step_readings[axis] = count, scale
+            servo = decode_servo_pwm(frame)
+            if servo is not None:
+                axis, pulse, lower, upper = servo
+                servo_counts[axis] += 1
+                servo_readings[axis] = pulse, lower, upper
             decoded = decode_angle(frame)
             if decoded is not None and decoded[0] in observations:
                 key, value = decoded
@@ -642,6 +896,28 @@ def watch_feedback(interface, axes):
             f"{count} frames, {first:.2f} to {last:.2f} deg" if count else "no valid angle frames"
         )
         print(f"{label} (0x{ident:03X}): {result}")
+        step_id = STEP_COUNT_IDS[key]
+        if key in step_readings:
+            count, scale = step_readings[key]
+            print(f"  STEP count (0x{step_id:03X}): {step_counts[key]} frames, last {count:+d}, {scale:g} steps/deg")
+        else:
+            print(f"  STEP count (0x{step_id:03X}): no reports. This axis needs the step-reporting firmware.")
+    if "elbow" in observations:
+        if elbow_state:
+            state, steps = elbow_state
+            count = f", raw STEP count {steps:+d} from boot" if steps is not None else ""
+            print(f"Elbow controller (0x4A5): {state}{count}")
+        else:
+            print("Elbow controller (0x4A5): no state report (older firmware may omit it)")
+    if servo_readings:
+        for axis, (label, _, _, _) in SERVO_AXES.items():
+            if axis in servo_readings:
+                pulse, lower, upper = servo_readings[axis]
+                print(f"{label} PWM: {servo_counts[axis]} frames, last {pulse} us (firmware range {lower}–{upper} us)")
+            else:
+                print(f"{label} PWM: no valid report")
+    else:
+        print("Hand/wrist (0x4A4): no PWM reports. Older hand firmware uses timed commands without these reports.")
     print(f"Capture totals: {sum(data_ids.values())} data/remote frames, "
           f"{sum(errors.values())} error frames")
     for (ident, size), (seconds, body) in samples.items():
@@ -665,17 +941,21 @@ def watch_feedback(interface, axes):
         print(
             "No traffic received on any CAN ID. Check ESP32/transceiver logic power and CAN wiring."
         )
-    elif not has_angles:
+    elif not (has_angles or servo_readings or step_readings):
         print("CAN activity was seen, but the selected axes sent no valid angle frames.")
-    return int(
+    if (
         bus_off
         or state != "ERROR-ACTIVE"
         or rate != BITRATE
-        or bool(modes & {"LOOPBACK", "LISTEN-ONLY"})
-        or not has_angles
-        or bool(errors)
-        or any(changes.values())
-    )
+        or modes & {"LOOPBACK", "LISTEN-ONLY"}
+        or not (has_angles or servo_readings or step_readings)
+        or any(changes.get(key, 0) > 0 for key in ("re-started", "error-pass", "bus-off"))
+    ):
+        return 1
+    if errors or any(changes.values()):
+        print("CAN warning: feedback received and the controller is ERROR-ACTIVE, but errors occurred during capture.")
+        return CAN_FEEDBACK_WARNING_EXIT
+    return 0
 
 
 def interrupt(signum, frame):

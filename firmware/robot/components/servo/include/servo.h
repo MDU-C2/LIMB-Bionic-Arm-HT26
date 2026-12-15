@@ -55,13 +55,16 @@ typedef enum {
 } calibration_state_t;
 
 // Function declarations
+esp_err_t servo_led_init_idle(const servo_config_t* servos, size_t servos_size);
 esp_err_t servo_led_init(const servo_config_t* servos, size_t servos_size);
 esp_err_t servo_led_init_at_minimum(const servo_config_t* servos, size_t servos_size);
 esp_err_t servo_stop_motion(const servo_config_t* servo);
+uint16_t servo_read_pulse_us(const servo_config_t* servo);
+esp_err_t servo_jog_pulse(const servo_config_t* servo, bool increase, bool expanded);
 void servo_move_to_angle(const servo_config_t* servo, float angle);
 void servo_fade_to_angle(const servo_config_t* servo, float angle,
                          uint32_t fade_ms);
-void servo_move_to_angle_with_speed(const servo_config_t* servo, float angle,
+esp_err_t servo_move_to_angle_with_speed(const servo_config_t* servo, float angle,
                                     AngularVelocity speed);
 void servo_write_all_deg(int deg);
 void close_all_fingers(void);

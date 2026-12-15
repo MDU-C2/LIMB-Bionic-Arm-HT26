@@ -20,6 +20,7 @@
 #include "hal/ledc_types.h"
 #include "limb_utils.h"
 #include "open_loop_stepper.h"
+#include "motion_session.h"
 #include "soc/gpio_num.h"
 #include "stepper.h"
 
@@ -27,8 +28,6 @@ static const char* const TAG = "Shoulder module";
 
 // This build estimates position by counting STEP pulses from the pose at boot.
 static const bool kEnableOpenLoopControl = true;
-static const float kOpenLoopMaxAbsAngleDeg = 60.0f;
-static const float kOpenLoopMaxSpeedDps = 10.0f;
 
 //TODO: configuration need to be updated for the new encoders and stepper motors. The gear ratios and other parameters may need to be adjusted based on the specific hardware being used.
 
@@ -364,16 +363,28 @@ static void encoder_reader_task([[maybe_unused]] void* arg) {
   }
 }
 
+static void shoulder_motion_state(bool enabled) {
+  if (!enabled) {
+    for (ShoulderAxis axis = kShoulderUpDown; axis < kShoulderAxisCount; ++axis) {
+      if (kEnableOpenLoopControl) {
+        open_loop_stepper_request_stop(axis, 0);
+      } else {
+        stepper_set_estop(*kShoulderAxes[axis].closed_loop_handle, true);
+      }
+    }
+  }
+}
+
 static void can_rx_task([[maybe_unused]] void* arg) {
   uint32_t can_id;
   uint64_t can_payload;
   uint8_t* const can_buf = (uint8_t*)&can_payload;
   uint8_t can_buf_len;
+  MotionSession session;
+  motion_session_init(&session, MOTION_SHOULDER, shoulder_motion_state);
 
   while (true) {
-    esp_err_t err = can_receive(&can_id, can_buf, &can_buf_len, portMAX_DELAY);
-    if (err != ESP_OK) {
-      ESP_LOGW(TAG, "Error calling can_receive: %s", esp_err_to_name(err));
+    if (motion_session_receive(&session, &can_id, can_buf, &can_buf_len) != ESP_OK) {
       continue;
     }
 
@@ -411,10 +422,8 @@ static void can_rx_task([[maybe_unused]] void* arg) {
     AngularVelocity target_velocity = {
         deserialize_float(can_buf + sizeof(float), kFromLittleEndian)};
     if (!isfinite(joint_angle.degree) || !isfinite(target_velocity.dps) ||
-        target_velocity.dps <= 0.0f ||
-        (kEnableOpenLoopControl &&
-         (fabsf(joint_angle.degree) > kOpenLoopMaxAbsAngleDeg ||
-          target_velocity.dps > kOpenLoopMaxSpeedDps))) {
+        fabsf(joint_angle.degree) > 60.0f || target_velocity.dps <= 0.0f ||
+        target_velocity.dps > 10.0f) {
       ESP_LOGW(TAG, "Rejected invalid %s actuation command", axis->name);
       continue;
     }
@@ -518,13 +527,7 @@ static void can_alert_task([[maybe_unused]] void* arg) {
 
 // Initialize the same CAN filter and receiver for both control modes.
 static void init_shoulder_can(void) {
-  const CanMsgFilter can_filter = {
-      .id = CAN_RECIPIENT_ROBOT_SHOULDER,
-      .ignore_mask = create_filter_mask(CAN_MESSAGE_TYPE_FILTER_ANY,
-                                       CAN_RECIPIENT_FILTER_EXACT,
-                                       CAN_GENERIC_FILTER_ANY),
-  };
-  ESP_ERROR_CHECK(can_init(CAN_TX_GPIO, CAN_RX_GPIO, 1000000, &can_filter));
+  ESP_ERROR_CHECK(can_init(CAN_TX_GPIO, CAN_RX_GPIO, 1000000, NULL));
 }
 
 // Start receiving commands after all motors in the selected mode are ready.
@@ -540,6 +543,12 @@ static void start_shoulder_can_tasks(void) {
   }
 }
 
+static const uint32_t kShoulderStepIds[] = {
+    [kShoulderUpDown] = CAN_ID_ROBOT_SHOULDER_UP_DOWN_STEPS,
+    [kShoulderLeftRight] = CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_STEPS,
+    [kShoulderUpperArmRotation] = CAN_ID_ROBOT_UPPER_ARM_ROTATION_STEPS,
+};
+
 // Own all RMT outputs and publish their estimated angles on the usual CAN IDs.
 static void open_loop_motors_task([[maybe_unused]] void* arg) {
   for (ShoulderAxis index = kShoulderUpDown; index < kShoulderAxisCount; ++index) {
@@ -549,6 +558,8 @@ static void open_loop_motors_task([[maybe_unused]] void* arg) {
   start_shoulder_can_tasks();
 
   TickType_t current_tick = xTaskGetTickCount();
+  TickType_t last_steps = current_tick;
+  ShoulderAxis next_step_report = kShoulderUpDown;
   uint32_t can_errors[kShoulderAxisCount] = {0};
   for (;;) {
     xTaskDelayUntil(&current_tick, pdMS_TO_TICKS(OPEN_LOOP_UPDATE_PERIOD_MS));
@@ -564,6 +575,15 @@ static void open_loop_motors_task([[maybe_unused]] void* arg) {
       const ShoulderAxisConfig* axis = &kShoulderAxes[index];
       send_can_joint_angle(open_loop_stepper_get_angle(index), axis->status_id,
                            axis->name, &can_errors[index]);
+    }
+    if (current_tick - last_steps >= pdMS_TO_TICKS(60)) {
+      const ShoulderAxis index = next_step_report;
+      const esp_err_t sent = can_send_step_count(
+          kShoulderStepIds[index], open_loop_stepper_get_steps(index), open_loop_stepper_get_scale(index));
+      if (sent == ESP_OK) {
+        last_steps = current_tick;
+        next_step_report = (index + 1) % kShoulderAxisCount;
+      }
     }
   }
 }

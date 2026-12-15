@@ -157,7 +157,7 @@ class ProjectTabsMixin:
             demos,
             1,
             "Physical demo",
-            "Preview the thumbs-up sequence on this PC. Live needs the updated Orin kit and compatible ESP32 firmware.",
+            "Preview the thumbs-up sequence on this PC. Live connects to Orin over SSH and requires compatible ESP32 firmware.",
         )
         gesture_buttons = ttk.Frame(gesture, style="Card.TFrame")
         gesture_buttons.grid(row=2, column=0, sticky="w")
@@ -174,7 +174,7 @@ class ProjectTabsMixin:
             tab,
             3,
             "Motor controls",
-            "Set arm zero, then jog a joint or send arm, wrist and finger targets together.",
+            "Jog from the live angle or set your own 0° reference. Use the servo PWM buttons to tension cables.",
         )
         bench = ttk.Frame(motors, style="Card.TFrame")
         bench.grid(row=2, column=0, sticky="w")
@@ -518,8 +518,12 @@ class ProjectTabsMixin:
         ):
             return
 
+        target = display_path(project.directory)
+        label = f"Firmware {action} · {target}"
+        if action == "flash":
+            label += f" · {port}"
         self._start_program(
-            f"Firmware {action}",
+            label,
             "firmware",
             command,
             working_directory=project.directory,

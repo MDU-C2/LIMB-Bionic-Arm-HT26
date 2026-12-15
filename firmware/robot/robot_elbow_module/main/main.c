@@ -22,6 +22,7 @@
 #include "imu.h"
 #include "limb_utils.h"
 #include "open_loop_stepper.h"
+#include "motion_session.h"
 #include "portmacro.h"
 #include "soc/gpio_num.h"
 #include "stepper.h"
@@ -179,17 +180,27 @@ static void log_can_status(void) {
            status.rx_missed_count, status.rx_overrun_count);
 }
 
+static void elbow_motion_state(bool enabled) {
+  if (!enabled) {
+    if (kEnableOpenLoopControl) {
+      elbow_open_loop_request_stop();
+    } else {
+      stepper_set_estop(s_elbow_stepper_handle, true);
+    }
+  }
+}
+
 static void can_rx_task([[maybe_unused]] void* pvParameter) {
   // STOP reply ID from the HT26 protocol, absent from this export's shared header.
   enum { ELBOW_STOP_ACK_ID = 0x3A3 };
   uint8_t msg_rx[CAN_MAX_MESSAGE_SIZE];
   uint8_t rx_len = CAN_MAX_MESSAGE_SIZE;
   uint32_t rx_id = 0;
+  MotionSession session;
+  motion_session_init(&session, MOTION_ELBOW, elbow_motion_state);
 
   while (1) {
-    esp_err_t err = can_receive(&rx_id, msg_rx, &rx_len, portMAX_DELAY);
-    if (err != ESP_OK) {
-      ESP_LOGW(TAG, "Error calling can_receive: %s", esp_err_to_name(err));
+    if (motion_session_receive(&session, &rx_id, msg_rx, &rx_len) != ESP_OK) {
       continue;
     }
 
@@ -211,7 +222,8 @@ static void can_rx_task([[maybe_unused]] void* pvParameter) {
         AngularVelocity target_velocity = {
             deserialize_float(msg_rx + sizeof(float), kFromLittleEndian)};
         if (!isfinite(target_angle.degree) ||
-            !isfinite(target_velocity.dps) || target_velocity.dps <= 0.0f) {
+            fabsf(target_angle.degree) > 90.0f || !isfinite(target_velocity.dps) ||
+            target_velocity.dps <= 0.0f || target_velocity.dps > 10.0f) {
           ESP_LOGW(TAG, "Rejected 0x240: invalid target %.2f deg or speed %.2f deg/s",
                    target_angle.degree, target_velocity.dps);
           break;
@@ -221,7 +233,7 @@ static void can_rx_task([[maybe_unused]] void* pvParameter) {
           if (target_err != ESP_OK) {
             ESP_LOGW(TAG, "Rejected 0x240 target %.2f deg at %.2f deg/s: %s",
                      target_angle.degree, target_velocity.dps,
-                     target_err == ESP_ERR_INVALID_STATE ? "STOP latched" : "step count out of range");
+                     target_err == ESP_ERR_INVALID_STATE ? "STOP pending or STEP fault" : "step count out of range");
             break;
           }
         } else {
@@ -378,6 +390,7 @@ static void can_alert_task([[maybe_unused]] void* arg) {
     }
 
     if (alerts & TWAI_ALERT_BUS_OFF) {
+      can_note_bus_off();
       ESP_LOGW(TAG, "CAN bus in Bus Off state");
       log_can_status();
 #if CONFIG_FORCE_REENABLE_CAN_ON_BUS_OFF
@@ -510,11 +523,29 @@ static void publish_elbow_angle(JointAngle angle) {
 // Run the RMT stepper and report its estimated joint angle every 10 ms.
 static void open_loop_stepper_task([[maybe_unused]] void* arg) {
   TickType_t last_wake_time = xTaskGetTickCount();
+  TickType_t last_state_report = last_wake_time;
+  uint8_t previous_state = UINT8_MAX;
   for (;;) {
     xTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(ELBOW_OPEN_LOOP_UPDATE_MS));
     JointAngle angle;
     if (elbow_open_loop_update(&angle)) {
       publish_elbow_angle(angle);
+    }
+    const uint8_t state = elbow_open_loop_state();
+    if (state != previous_state ||
+        last_wake_time - last_state_report >= pdMS_TO_TICKS(250)) {
+      last_state_report = last_wake_time;
+      previous_state = state;
+      const uint32_t steps = (uint32_t)elbow_open_loop_steps();
+      const uint8_t report[] = {
+          state, (uint8_t)steps, (uint8_t)(steps >> 8),
+          (uint8_t)(steps >> 16), (uint8_t)(steps >> 24),
+      };
+      (void)can_send(CAN_ID_ROBOT_ELBOW_STATE, report, sizeof(report), 0);
+      if (state != ELBOW_STATE_ESTIMATE_LOST) {
+        (void)can_send_step_count(CAN_ID_ROBOT_ELBOW_STEPS, elbow_open_loop_steps(),
+                                 elbow_open_loop_scale());
+      }
     }
   }
 }
@@ -655,15 +686,7 @@ void app_main(void) {
 
   // Initialize CAN.
   {
-    CanMsgFilter can_filter = {
-        // We want to accept all messages that are sent with the elbow node as
-        // the recipient.
-        .id = CAN_RECIPIENT_ROBOT_ELBOW,
-        .ignore_mask = create_filter_mask(CAN_MESSAGE_TYPE_FILTER_ANY,
-                                          CAN_RECIPIENT_FILTER_EXACT,
-                                          CAN_GENERIC_FILTER_ANY),
-    };
-    esp_err_t err = can_init(CAN_TX_PIN, CAN_RX_PIN, CAN_BAUDRATE, &can_filter);
+    esp_err_t err = can_init(CAN_TX_PIN, CAN_RX_PIN, CAN_BAUDRATE, NULL);
     if (err != ESP_OK) {
       ESP_LOGE(TAG, "Failed to initialize CAN driver: %s",
                esp_err_to_name(err));

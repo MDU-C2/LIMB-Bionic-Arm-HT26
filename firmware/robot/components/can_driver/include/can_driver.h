@@ -71,6 +71,13 @@ typedef enum {
   CAN_ID_ROBOT_HAND_SET_GRIP_STATE = 0x266,            // 0b010'0110'0110
 
   // Potentiometer messages.
+  CAN_ID_ROBOT_SERVO_PWM_JOG = 0x270,
+  CAN_ID_ROBOT_SERVO_PWM_STATE = 0x4A4,
+  CAN_ID_ROBOT_ELBOW_STATE = 0x4A5,
+  CAN_ID_ROBOT_SHOULDER_UP_DOWN_STEPS = 0x4A6,
+  CAN_ID_ROBOT_SHOULDER_LEFT_RIGHT_STEPS = 0x4A7,
+  CAN_ID_ROBOT_UPPER_ARM_ROTATION_STEPS = 0x4A8,
+  CAN_ID_ROBOT_ELBOW_STEPS = 0x4A9,
   CAN_ID_ROBOT_ELBOW_UP_DOWN_POTENTIOMETER = 0x4A0,        // 0b100'1010'0000
   CAN_ID_ROBOT_UPPER_ARM_ROTATION_POTENTIOMETER = 0x4A1,   // 0b100'1010'0001
   CAN_ID_ROBOT_SHOULDER_UP_DOWN_POTENTIOMETER = 0x4A2,     // 0b100'1010'0010
@@ -146,6 +153,13 @@ esp_err_t can_send(uint32_t id, const uint8_t* data, uint8_t len,
                    uint32_t ms_to_wait);
 
 // Try to receive a message (blocking for timeout_ms)
+// Little-endian signed STEP count and an IEEE-754 float scale.
+esp_err_t can_send_step_count(uint32_t id, int32_t count, float steps_per_degree);
+
+void can_note_bus_off(void);
+uint32_t can_bus_fault_generation(void);
+esp_err_t can_receive_frame(uint32_t* id, uint8_t* data, uint8_t* len, int timeout_ms, bool* extended);
+
 esp_err_t can_receive(uint32_t* id, uint8_t* data, uint8_t* len,
                       int timeout_ms);
 

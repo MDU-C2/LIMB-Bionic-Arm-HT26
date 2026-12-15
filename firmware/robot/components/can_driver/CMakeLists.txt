@@ -1,8 +1,10 @@
 idf_component_register(
     SRCS
         "src/can_driver.c"
+        "src/motion_session.c"
     INCLUDE_DIRS
         "include"
     REQUIRES
         driver
+        esp_hw_support
 )

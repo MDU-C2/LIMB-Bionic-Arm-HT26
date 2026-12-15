@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Prepare reproducible DMP experiments from examples or recorded cup trials."""
 
 from __future__ import annotations

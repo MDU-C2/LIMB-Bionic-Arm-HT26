@@ -1,3 +1,4 @@
+/* Johan Sandred (LIMB-HT25), Oskar Lind, Majd */
 #include "limb_utils.h"
 
 #include <assert.h>

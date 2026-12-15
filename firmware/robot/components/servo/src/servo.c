@@ -1,3 +1,4 @@
+/* Johan Sandred (LIMB-HT25), Jonas Gerne, Christian Mokhtar, Majd */
 #include "servo.h"
 
 #include <limits.h>

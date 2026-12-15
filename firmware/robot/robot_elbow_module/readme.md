@@ -98,9 +98,8 @@ page](https://www.pololu.com/product/2133).
 
 ## Motor joint and speed limits in CAN actuation messages
 
-The [stepper](/src/esp32/components/stepper/) component will automatically clamp
-the angle and speed to the minimum and maximum limits, so it's safe to
-send any joint angle and speed.
+The [stepper component](../components/stepper/) applies configured motor limits.
+Use the taught elbow range in AURORA for the installed arm.
 
 ## CAN messages
 
@@ -129,10 +128,8 @@ Furthermore, it sends the CAN messages:
 
 ## Location of the module on the arm
 
-The module is located behind the front plate, as shown in the image:
-
-![Image of the robot arm with the elbow module located inside its front plate](/res/elbow_module.jpg)
+The elbow module is behind the arm's front plate.
 
 ## PCB details
 
-The files for the PCB of the module are located in the [`/designs/KiCad/LIMB_Biceps/`](/designs/KiCad/LIMB_Biceps/) directory.
+See the [elbow PCB folder](../../../hardware/pcb/elbow/README.md) for the board revision and CAD status.

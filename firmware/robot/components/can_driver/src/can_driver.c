@@ -1,3 +1,4 @@
+/* Johan Sandred (LIMB-HT25), Oskar Lind, Christian Mokhtar, Majd */
 #include "can_driver.h"
 
 #include <inttypes.h>

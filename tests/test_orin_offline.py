@@ -1,3 +1,4 @@
+# Majd
 """Verify the offline kit and bench limits without opening a CAN socket."""
 
 import ast

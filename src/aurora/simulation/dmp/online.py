@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Convert Human Mimic movement progress into phase-selected DMP targets."""
 
 from __future__ import annotations

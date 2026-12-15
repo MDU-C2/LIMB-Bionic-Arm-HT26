@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Tests for synthetic Human Mimic movement progress tracking."""
 
 from __future__ import annotations

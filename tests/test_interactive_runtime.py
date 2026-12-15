@@ -80,20 +80,36 @@ class InteractiveRuntimeTests(unittest.TestCase):
         self.simulator.sensor_window.update.assert_called()
 
     def test_offline_cup_demo_grips_carries_and_lands_on_marker(self):
-        from aurora.simulation.interactive.demo import DemoSequence
+        from aurora.simulation.interactive.demo import DemoSequence, has_side_grip_contact
 
         simulator = self.simulator
         simulator.args.demo = "cup"
         simulator.demo = DemoSequence("cup")
-        saw_grasp = False
-        for _ in range(700):
+        saw_open_side_approach = saw_grasp = False
+        peak_lift = 0.0
+        for _ in range(900):
             self.frame()
-            saw_grasp |= simulator.grasp_transform is not None
+            if simulator.demo.status == "Approach from the side":
+                self.assertGreater(simulator.arm.wrist.rotation, 75.0)
+                self.assertEqual(simulator.arm.hand.curl, 0)
+                hand = p.getLinkState(simulator.robot_body, simulator.hand_link_index)
+                self.assertGreater(p.getMatrixFromQuaternion(hand[5])[7], 0.98)
+                saw_open_side_approach = True
+            if simulator.grasp_transform is not None:
+                if not saw_grasp:
+                    self.assertTrue(has_side_grip_contact(simulator))
+                    self.assertGreater(simulator.arm.hand.curl, 0.75)
+                    saw_grasp = True
+                position, orientation = p.getBasePositionAndOrientation(simulator.target_body)
+                peak_lift = max(peak_lift, position[2] - simulator.target_start_position[2])
+                self.assertGreater(p.getMatrixFromQuaternion(orientation)[8], 0.978)
             self.assertFalse(p.getClosestPoints(simulator.robot_body, simulator.table_body, -0.001))
             self.assertFalse(p.getClosestPoints(simulator.robot_body, simulator.ground_body, -0.001))
             if simulator.demo.finished:
                 break
+        self.assertTrue(saw_open_side_approach)
         self.assertTrue(saw_grasp)
+        self.assertGreater(peak_lift, 0.05)
         self.assertEqual(simulator.demo.status, "Cup placed on the marker")
         self.assertIsNone(simulator.grasp_transform)
         pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_r))

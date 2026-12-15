@@ -1,3 +1,4 @@
+# Majd
 """Check end-of-subject reports against saved capture health."""
 
 from __future__ import annotations

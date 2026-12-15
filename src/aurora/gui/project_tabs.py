@@ -23,17 +23,24 @@ from aurora.gui.project_support import (
 )
 from aurora.gui.project_support import has_python_dependencies as _has_python_dependencies
 from aurora.gui.serial_monitor_window import CONNECTED, SerialMonitorWindow
+from aurora.gui.tool_catalog import LIVE_ROBOT_TOOLS
 from aurora.paths import RESOURCE_DIRECTORY
 from aurora.recording.common import STOP_COMMAND
 from aurora.robot.can_protocol import MOTOR_AXES
 
 ROBOT_MONITOR_KEY = "robot-serial-monitor"
 CAN_MAINTENANCE_TOOLS = frozenset({"robot_can_start", "robot_can_restart"})
-ROBOT_MONITOR_COMPATIBLE_TOOLS = {"motor_test", "robot_demo", "robot_can_status", "robot_can_feedback"}
+ROBOT_MONITOR_COMPATIBLE_TOOLS = LIVE_ROBOT_TOOLS | {"robot_can_status", "robot_can_feedback"}
 
 
 class ProjectTabsMixin:
     """Build robot/tooling pages and summarize repository readiness."""
+
+    def _open_robot_camera_tool(self, key: str) -> None:
+        self.workflow.show_tool(key, {
+            "host": self.robot_orin_host.get().strip(),
+            "channel": self.robot_can_interface.get().strip(),
+        })
 
     def _build_robot_control_tab(self, tab: ttk.Frame) -> None:
         tab.columnconfigure(0, weight=1)
@@ -68,6 +75,24 @@ class ProjectTabsMixin:
         )
         for button in self.robot_demo_buttons:
             button.pack(side="left", padx=(0, 8))
+        camera = self._card(
+            demos, 1, "Camera demos",
+            "Detect the mug at a pickup spot or compare the camera estimate with the simulator.",
+        )
+        camera_actions = ttk.Frame(camera, style="Card.TFrame")
+        camera_actions.grid(row=2, column=0, sticky="w")
+        ttk.Button(
+            camera_actions, text="Camera mug pickup",
+            command=lambda: self._open_robot_camera_tool("mug_pickup"),
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            camera_actions, text="Camera arm twin",
+            command=lambda: self._open_robot_camera_tool("arm_twin"),
+        ).pack(side="left")
+        ttk.Button(
+            camera_actions, text="Record OAK-D RGB + depth",
+            command=lambda: self.workflow.show_tool("record_twin"),
+        ).pack(side="left", padx=(8, 0))
         can = self._card(
             tab,
             2,
@@ -144,7 +169,7 @@ class ProjectTabsMixin:
             kit,
             text="Export offline Orin kit",
             command=lambda: self.workflow.show_tool(
-                "orin_bundle", {"output": "AURORA-Orin-Offline.zip"}
+                "orin_bundle", {"output": "outputs/AURORA-Orin-Offline.zip"}
             ),
         ).pack(side="left")
         ttk.Button(
@@ -155,7 +180,7 @@ class ProjectTabsMixin:
 
         gesture = self._card(
             demos,
-            1,
+            2,
             "Physical demo",
             "Preview the thumbs-up sequence on this PC. Live connects to Orin over SSH and requires compatible ESP32 firmware.",
         )

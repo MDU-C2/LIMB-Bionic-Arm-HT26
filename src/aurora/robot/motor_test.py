@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """LIMB manual CAN panel for the desktop, with demo and verified bench modes."""
 
 import argparse

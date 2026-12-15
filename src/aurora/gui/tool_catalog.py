@@ -39,6 +39,7 @@ class Tool:
 DEMO = str(RESOURCE_DIRECTORY / "examples/simulation/demo")
 SOURCE = Setting("source", "Recording or trial", "--file", kind="recording")
 OUTPUT = Setting("output", "New output folder", "--output", kind="new_directory")
+LIVE_ROBOT_TOOLS = frozenset({"motor_test", "robot_demo", "mug_pickup", "arm_twin"})
 ORIN_HOST_TOOLS = {
     "elbow_can", "robot_can_status", "robot_can_feedback", "robot_can_restart",
     "robot_can_start", "robot_orin_install",
@@ -467,6 +468,50 @@ TOOLS = {
         ("matplotlib",),
         "Save offline EMG, IMU and camera analysis from the selected trial.",
     ),
+    "record_twin": Tool(
+        "Record OAK-D RGB + depth",
+        "aurora.robot.oak_twin",
+        (OUTPUT,),
+        ("cv2", "numpy", "depthai"),
+        "Choose a new recording folder. Keep the saved video, depth maps and metadata together.",
+        hardware=True,
+    ),
+    "arm_twin": Tool(
+        "Camera arm twin",
+        "aurora.robot.arm_twin",
+        (
+            Setting("video", "Robot video or OAK-D video.mp4", "--video", kind="file_optional"),
+            Setting("tracking_source", "Tracking source", "--tracking-source", "robot", "choice", ("robot", "recording")),
+            Setting("log", "Save comparison CSV (optional)", "--log", kind="save_csv_optional"),
+            Setting("no_camera", "Preview without camera", "--no-camera", False, "bool"),
+            Setting("live", "Connect to the physical arm for playback", "--live", False, "bool"),
+            Setting("axis_map", "Joint calibration file (JSON)", "--axis-map", kind="file_optional"),
+            Setting("plan", "Taught mug plan (optional)", "--plan", kind="file_optional"),
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--channel", "can0"),
+        ),
+        ("cv2", "numpy", "mediapipe", "pybullet"),
+        "Browse for a video to replay with the simulator. Saved OAK-D video.mp4 loads depth automatically. Leave blank for live tracking. "
+        "Physical moves require a calibrated axis map and explicit confirmation.",
+        hardware=True,
+    ),
+    "mug_pickup": Tool(
+        "Camera mug pickup",
+        "aurora.robot.mug_pickup",
+        (
+            Setting("camera", "Camera", "--camera", "oak", "choice", ("oak", "webcam")),
+            Setting("device_index", "Webcam index", "--device-index", 0, "int", minimum=0),
+            Setting("video", "Recorded video (optional)", "--video", kind="file_optional"),
+            Setting("live", "Run on the physical robot", "--live", False, "bool"),
+            Setting("plan", "Calibrated pickup plan (required for live)", "--plan", kind="file_optional"),
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--channel", "can0"),
+        ),
+        ("cv2", "numpy", "onnxruntime"),
+        "Detect a mug at a marked spot and run the simulator. Physical mode requires a "
+        "calibrated plan, the arm at its taught boot reference, and a clear test area.",
+        hardware=True,
+    ),
     "robot_demo": Tool(
         "Thumbs-up demo",
         "aurora.robot.robot_demo",
@@ -740,12 +785,25 @@ def arguments_for(key: str, values: dict) -> list[str]:
     """Validate a desktop form and build arguments without shell parsing."""
     tool = TOOLS[key]
     physical = key in ORIN_HOST_TOOLS or (
-        key in {"motor_test", "robot_demo"} and values.get("live")
+        key in LIVE_ROBOT_TOOLS and values.get("live")
     )
     if physical and not str(values.get("host", "")).strip():
         raise ValueError("Enter the Orin SSH host from Robot before starting a physical CAN check.")
     if key == "motor_test" and values.get("live") and not values.get("verified"):
         raise ValueError("Select at least one verified bench axis before enabling motion.")
+    if key == "mug_pickup" and physical and (not values.get("plan") or values.get("video")):
+        raise ValueError("Choose a calibrated pickup plan and a live camera for the physical robot.")
+    if key == "arm_twin":
+        if values.get("video") and (
+            physical or values.get("no_camera") or values.get("log") or values.get("tracking_source", "robot") != "robot"
+        ):
+            raise ValueError("For video replay choose robot and leave camera-free preview, CSV and physical control off.")
+        if physical and (not values.get("axis_map") or values.get("no_camera")):
+            raise ValueError("Choose an axis map and enable the camera for physical control.")
+        if physical and values.get("tracking_source", "robot") != "robot":
+            raise ValueError("Choose robot RGB tracking for physical control.")
+        if values.get("plan") and not physical:
+            raise ValueError("The taught mug plan is used only in physical mode.")
     result = list(tool.prefix)
     if key == "motor_test" and values.get("manual_zero"):
         if not values.get("live") or values.get("feedback", "estimated") != "estimated":

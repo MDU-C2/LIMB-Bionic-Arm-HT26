@@ -15,7 +15,7 @@ the current kit directly over the local connection.
 For manual file transfer:
 
 1. On the PC, open **Robot → Show setup and diagnostics → Export offline Orin kit**. Copy
-   `AURORA-Orin-Offline.zip` by USB or over the local link.
+   the newly exported ZIP from `outputs/` by USB or over the local link.
 2. In an Orin terminal signed in as the account the PC will use, go to the
    folder with the ZIP. Extract it and check the CAN interface.
 

@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Fit and replay movement trajectories using dynamic movement primitives."""
 
 from __future__ import annotations

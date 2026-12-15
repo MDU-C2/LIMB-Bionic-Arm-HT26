@@ -1,3 +1,4 @@
+/* Johan Sandred (LIMB-HT25), Majd */
 #pragma once
 
 #ifndef htobe16

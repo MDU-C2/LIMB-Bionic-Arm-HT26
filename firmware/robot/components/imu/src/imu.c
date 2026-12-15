@@ -1,3 +1,4 @@
+/* Johan Sandred, Oscar Ågren (LIMB-HT25) */
 #include "imu.h"
 
 #include <string.h>

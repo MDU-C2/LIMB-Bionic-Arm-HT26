@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Map Human Mimic DMP targets onto the maintained left-arm simulator."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Install the app or launch it with the selected project Python."""
 
 from __future__ import annotations
@@ -133,7 +133,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.check:
             verify()
         if args.launch:
-            return subprocess.call([sys.executable, "-m", "aurora.gui.app"], cwd=ROOT)
+            environment = os.environ.copy()
+            python_paths = [str(ROOT / "src"), environment.get("PYTHONPATH")]
+            environment["PYTHONPATH"] = os.pathsep.join(path for path in python_paths if path)
+            return subprocess.call(
+                [sys.executable, "-m", "aurora.gui.app"], cwd=ROOT, env=environment
+            )
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(
             f"Setup failed: {error}\nRetry Setup after resolving the error above.", file=sys.stderr

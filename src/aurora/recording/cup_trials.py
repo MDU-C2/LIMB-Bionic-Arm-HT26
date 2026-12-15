@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Save repeated cup transfers without reconnecting the sensors."""
 
 from __future__ import annotations

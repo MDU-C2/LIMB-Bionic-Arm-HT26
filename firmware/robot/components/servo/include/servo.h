@@ -1,3 +1,4 @@
+/* Johan Sandred (LIMB-HT25), Christian Mokhtar, Majd */
 #pragma once
 
 #include "esp_err.h"

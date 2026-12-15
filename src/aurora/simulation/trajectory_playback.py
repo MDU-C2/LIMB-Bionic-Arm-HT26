@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Play a four-joint DMP trajectory and optional grip on the LIMB PyBullet model."""
 
 from __future__ import annotations

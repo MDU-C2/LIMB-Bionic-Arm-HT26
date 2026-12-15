@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Tests for progress-driven online DMP target selection."""
 
 from __future__ import annotations

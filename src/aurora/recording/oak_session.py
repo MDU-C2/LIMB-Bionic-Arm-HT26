@@ -333,6 +333,9 @@ class CameraSession:
             },
         )
         self._finalized = True
-        print(f"REC saved: {self.session} ({len(self.pose_frames)} depth-backed pose frames)")
+        if (self.metadata or {}).get("robot_twin"):
+            print(f"REC closed: {self.session} ({self.depth_frames} depth maps)")
+        else:
+            print(f"REC saved: {self.session} ({len(self.pose_frames)} depth-backed pose frames)")
         if self.on_saved is not None:
             self.on_saved(self.session)

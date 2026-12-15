@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Exercise the future recording workflow without hardware or participant data."""
 
 from __future__ import annotations

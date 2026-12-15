@@ -1,3 +1,4 @@
+/* Oskar Lind, Majd */
 #include <inttypes.h>
 #include <math.h>
 

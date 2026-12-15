@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Load Oscar Ågren's four-joint DMP trajectories or fit one from angles."""
 
 from __future__ import annotations

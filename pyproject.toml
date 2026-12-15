@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 [build-system]
 requires = ["setuptools>=68,<81"]
 build-backend = "setuptools.build_meta"
@@ -18,7 +18,7 @@ simulation = ["pybullet>=3.2.5,<4", "pygame==2.6.1"]
 sensors = ["bleak==3.1.0", "pyserial==3.5"]
 camera = [
     "depthai==3.12.0", "opencv-contrib-python==4.10.0.84",
-    "mediapipe==0.10.14", "protobuf>=4.25.3,<5", "onnxruntime==1.23.2",
+    "mediapipe==0.10.21", "protobuf>=4.25.3,<5", "onnxruntime==1.23.2",
 ]
 inference = ["onnxruntime==1.23.2"]
 plots = ["matplotlib>=3.8,<4"]

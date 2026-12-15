@@ -1,3 +1,4 @@
+/* Oskar Lind, Majd */
 #include "open_loop_stepper.h"
 
 #include <limits.h>

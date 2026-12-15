@@ -18,7 +18,7 @@ from aurora.gui.project_tabs import (
     ROBOT_MONITOR_COMPATIBLE_TOOLS,
     ROBOT_MONITOR_KEY,
 )
-from aurora.gui.tool_catalog import ORIN_HOST_TOOLS, TOOLS, arguments_for
+from aurora.gui.tool_catalog import LIVE_ROBOT_TOOLS, ORIN_HOST_TOOLS, TOOLS, arguments_for
 from aurora.paths import REPOSITORY_ROOT, RESOURCE_DIRECTORY
 from aurora.recording.common import STOP_COMMAND
 from aurora.robot.can_protocol import AXES
@@ -29,6 +29,9 @@ COOPERATIVE_MODULES = frozenset(
         "aurora.gui.tool_jobs",
         "aurora.robot.motor_test",
         "aurora.robot.robot_demo",
+        "aurora.robot.mug_pickup",
+        "aurora.robot.oak_twin",
+        "aurora.robot.arm_twin",
         "aurora.robot.orin_bundle",
         "aurora.robot.orin_connection",
         "aurora.simulation.dmp.experiment",
@@ -577,7 +580,9 @@ class WorkflowTools:
 
     def new_output(self, key, kind):
         category = (
-            "training"
+            "robot_videos"
+            if key == "record_twin"
+            else "training"
             if key in {"emg_train", "movement_train"}
             else "exports"
             if key
@@ -740,6 +745,32 @@ class WorkflowTools:
                         text="Folder",
                         command=lambda variable=variable: self.browse_folder(variable),
                     ).grid(row=row, column=3)
+        physical_keys = {"axis_map", "plan", "host", "channel"} if key == "arm_twin" else set()
+        if physical_keys:
+            physical_widgets = [
+                widget
+                for row, setting in enumerate(tool.settings)
+                if setting.key in physical_keys
+                for widget in form.grid_slaves(row=row)
+            ]
+
+            def update_physical_rows(*_):
+                for widget in physical_widgets:
+                    if variables["live"].get():
+                        widget.grid()
+                    else:
+                        widget.grid_remove()
+
+            variables["live"].trace_add("write", update_physical_rows)
+            update_physical_rows()
+
+        def launch_form():
+            values = self.form_values(variables)
+            if physical_keys and not values["live"]:
+                for field in physical_keys:
+                    values.pop(field, None)
+            self.launch(key, values, dialog)
+
         status = tk.StringVar(dialog, value="Checking required capabilities...")
         ttk.Label(dialog, textvariable=status, wraplength=660, padding=10).grid(
             row=2, column=0, sticky="ew"
@@ -750,7 +781,7 @@ class WorkflowTools:
             actions,
             text="Run",
             state="disabled",
-            command=lambda: self.launch(key, self.form_values(variables), dialog),
+            command=launch_form,
         )
         launch.pack(side="left", padx=5)
         probe_key = f"tool-capability:{key}"
@@ -839,6 +870,7 @@ class WorkflowTools:
             suffix = {
                 "save_zip": ".zip",
                 "save_json": ".json",
+                "save_csv_optional": ".csv",
                 "save_jsonl_optional": ".jsonl",
             }.get(setting.kind, ".png")
             selected = filedialog.asksaveasfilename(
@@ -910,7 +942,7 @@ class WorkflowTools:
         gui, tool = self.gui, TOOLS[key]
         initial_input = None
         maintenance = key in CAN_MAINTENANCE_TOOLS
-        can_writer = key == "elbow_can" or (key in {"motor_test", "robot_demo"} and bool(values.get("live")))
+        can_writer = key == "elbow_can" or (key in LIVE_ROBOT_TOOLS and bool(values.get("live")))
         passive_can = key in {"robot_can_status", "robot_can_feedback"}
         active = gui._active_processes()
         if (maintenance or can_writer or passive_can) and self.can_maintenance_active(active):
@@ -941,8 +973,10 @@ class WorkflowTools:
             command = [str(python), "-u"]
             command += [str(self.script_path(tool.module))] if tool.script else ["-m", tool.module]
             command += arguments
+            if key == "mug_pickup" and gui.simulation_python is not None:
+                command += ["--simulation-python", str(gui.simulation_python)]
             physical = key in ORIN_HOST_TOOLS or (
-                key in {"motor_test", "robot_demo"} and values.get("live")
+                key in LIVE_ROBOT_TOOLS and values.get("live")
             )
             credential = getattr(gui, "robot_orin_password", None) if physical else None
             password = credential.get() if credential is not None else ""
@@ -981,7 +1015,7 @@ class WorkflowTools:
             writers = [process for process in gui._active_processes() if process.can_writer]
         kind = (
             "recording"
-            if key == "movement_capture"
+            if key in {"movement_capture", "record_twin"}
             else "simulation"
             if (tool.hardware and not maintenance) or key in {"joints", "dmp_play", "mimic_sim", "pose_play"}
             else "training"

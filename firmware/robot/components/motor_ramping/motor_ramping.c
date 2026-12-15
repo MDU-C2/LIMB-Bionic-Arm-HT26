@@ -1,3 +1,4 @@
+/* Johan Sandred (LIMB-HT25), Oskar Lind */
 #include "motor_ramping.h"
 
 #include <math.h>

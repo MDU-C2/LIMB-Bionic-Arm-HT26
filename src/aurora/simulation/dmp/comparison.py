@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Plot and inspect original/DMP angles with explicit time scaling and error units."""
 
 from __future__ import annotations

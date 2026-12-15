@@ -12,7 +12,6 @@ from aurora.simulation.interactive.arm_control import (
     set_shoulder,
     set_wrist,
 )
-from aurora.simulation.interactive.kinematics import calculate_ik_angles
 from aurora.simulation.interactive.settings import (
     LOWERED_POSE_DEG,
     MAX_GRASP_CURL,
@@ -35,6 +34,40 @@ TABLETOP_ENTRY = tuple(
 )
 
 
+# Joint angles for the default table and cup, in shoulder X/Y/Z, elbow, wrist order.
+# Align the palm vertically before moving sideways to the cup at mid-height.
+CUP_SIDE_GRIP = (9.6, 43.43, -21.14, 42.62, 82.86)
+CUP_GRIP_CURL = 0.82
+CUP_TRANSFER = (
+    ("Turn the wrist beside the cup", 1.2, (9.11, 40.13, -26.99, 45.12, 83.53, 0)),
+    ("Lower beside the cup", 0.65, (9.11, 45.13, -26.99, 45.12, 83.53, 0)),
+    ("Approach from the side", 0.8, (*CUP_SIDE_GRIP, 0)),
+    ("Wrap fingers around the cup", 0.65, (*CUP_SIDE_GRIP, CUP_GRIP_CURL)),
+    ("Grip the cup", 0.25, True),
+    ("Lift upright", 0.8, (9.91, 37.85, -21.10, 40.77, 82.56, CUP_GRIP_CURL)),
+    ("Carry upright", 1.1, (-36.37, 33.71, -28.33, 44.78, 119.83, CUP_GRIP_CURL)),
+    ("Align over the marker", 0.9, (-39.5, 26.49, -13.4, 32.86, 124.70, CUP_GRIP_CURL)),
+    ("Lower onto the marker", 1.0, (-11.68, 33.10, -5.00, 28.18, 98.98, CUP_GRIP_CURL)),
+    ("Release", 0.6, False),
+    ("Retreat sideways", 0.8, (-11.84, 42.98, -13.11, 48.85, 97.76, 0)),
+    ("Check placement", 0.7, None),
+)
+
+
+def has_side_grip_contact(simulator):
+    """Require the thumb and an opposing fingertip to reach the mug before attaching it."""
+    fingers = ("thumb", "index", "middle", "ring", "pinky")
+    touching = {
+        finger for finger in fingers
+        if simulator.fingertip_link_indices[finger] >= 0
+        and p.getClosestPoints(
+            simulator.robot_body, simulator.target_body, 0.003,
+            linkIndexA=simulator.fingertip_link_indices[finger],
+        )
+    }
+    return "thumb" in touching and len(touching) >= 2
+
+
 class DemoSequence:
     """Advance the simulator through poses, then check the result in PyBullet."""
 
@@ -48,22 +81,7 @@ class DemoSequence:
 
     def setup(self, simulator):
         if self.mode == "cup":
-            x, y, z = simulator.target_relative_position
-            shoulder, elbow = calculate_ik_angles(math.hypot(x, y), z)
-            azimuth = 90 - math.degrees(math.atan2(y, x))
-            self.phases = deque(
-                [
-                    *TABLETOP_ENTRY,
-                    ("Line up with the cup", 1.1, (0, 25, azimuth, elbow, 0, 0)),
-                    ("Approach", 0.9, (0, shoulder, azimuth, elbow, 0, 0)),
-                    ("Grip the cup", 0.25, True),
-                    ("Lift", 0.8, (0, 25, azimuth, elbow, 0, 0.1)),
-                    ("Carry", 0.9, (0, 25, -5, 40, 0, MAX_GRASP_CURL)),
-                    ("Align over the marker", 0.8, (-30, 30, -5, 40, 0, MAX_GRASP_CURL)),
-                    ("Release", 0.5, False),
-                    ("Check placement", 1.0, None),
-                ]
-            )
+            self.phases = deque((*TABLETOP_ENTRY, *CUP_TRANSFER))
         else:
             self.phases = deque(
                 [
@@ -114,14 +132,14 @@ class DemoSequence:
             set_wrist(simulator.arm, wrist)
             simulator.arm.hand.curl = curl
         elif action is True and simulator.grasp_transform is None:
-            grip = True
+            grip = has_side_grip_contact(simulator) or None
         elif action is False:
             grip = False
         simulator.update_grasp(scripted=True, grip=grip)
 
         if self.elapsed >= duration:
             if action is True and simulator.grasp_transform is None:
-                self.status = "Grip failed: cup outside reach"
+                self.status = "Grip failed: fingers did not reach both sides of the cup"
                 self.finished = True
                 return
             self.phases.popleft()

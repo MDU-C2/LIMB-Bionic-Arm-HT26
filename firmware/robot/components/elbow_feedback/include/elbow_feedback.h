@@ -1,3 +1,4 @@
+/* Jonas Gerne */
 #pragma once
 
 #include <stdbool.h>

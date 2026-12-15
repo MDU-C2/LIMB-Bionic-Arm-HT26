@@ -49,9 +49,10 @@ For manual file transfer:
 2. Use an existing SSH server on Orin. On the PC, confirm the host key against
    Orin and verify that regular `ssh user@host` works. In **Robot**, enter the
    Orin password if that is how you signed in. Enter `user@host` in the
-   SSH host field, including your Orin username. The password lasts for the current
-   Control Center session. Leave it blank if your desktop SSH key is already
-   authorized. If the
+   SSH host field, including your Orin username. On Windows, AURORA fills in
+   both fields from `.aurora/preferences.json`. Edits save automatically in plain
+   text. Clearing the password removes it from the file immediately. Changing
+   or clearing the host also clears the password. Leave it blank for SSH key login. If the
    server is unavailable, the status and elbow tools can still run from the
    Orin terminal. Prepare the SSH server from the local system image or
    offline packages before using the desktop link.

@@ -36,6 +36,21 @@ ROBOT_MONITOR_COMPATIBLE_TOOLS = LIVE_ROBOT_TOOLS | {"robot_can_status", "robot_
 class ProjectTabsMixin:
     """Build robot/tooling pages and summarize repository readiness."""
 
+    def _save_orin_fields(self):
+        self._orin_save_id = None
+        try:
+            self.session.save()
+        except OSError:
+            self._append_log("Could not save Orin login on this PC.\n")
+
+    def _orin_fields_changed(self, *_):
+        if self._orin_save_id is not None:
+            self.after_cancel(self._orin_save_id)
+        if not self.robot_orin_host.get().strip() or not self.robot_orin_password.get():
+            self._save_orin_fields()
+        else:
+            self._orin_save_id = self.after(350, self._save_orin_fields)
+
     def _open_robot_camera_tool(self, key: str) -> None:
         self.workflow.show_tool(key, {
             "host": self.robot_orin_host.get().strip(),
@@ -101,8 +116,11 @@ class ProjectTabsMixin:
         )
         self.robot_can_interface = self.session.variables["robot_can_channel"]
         self.robot_orin_host = self.session.variables["robot_orin_host"]
-        self.robot_orin_password = tk.StringVar(self)
-        self.robot_orin_host.trace_add("write", lambda *_: self.robot_orin_password.set(""))
+        self.robot_orin_password = self.session.orin_password
+        self._orin_save_id = None
+        if sys.platform == "win32":
+            self.robot_orin_password.trace_add("write", self._orin_fields_changed)
+            self.robot_orin_host.trace_add("write", self._orin_fields_changed)
         interface = ttk.Frame(can, style="Card.TFrame")
         interface.grid(row=2, column=0, sticky="w")
         ttk.Label(interface, text="Orin SSH host", style="Card.TLabel").pack(side="left")
@@ -115,11 +133,6 @@ class ProjectTabsMixin:
         ttk.Entry(credentials, textvariable=self.robot_orin_password, show="*", width=24).pack(
             side="left", padx=8
         )
-        ttk.Label(
-            credentials,
-            text="This session only. Leave blank for SSH key login.",
-            style="CardText.TLabel",
-        ).pack(side="left")
         deploy = ttk.Frame(can, style="Card.TFrame")
         deploy.grid(row=4, column=0, sticky="w", pady=(10, 0))
         ttk.Button(

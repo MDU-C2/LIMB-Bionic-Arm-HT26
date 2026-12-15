@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import tkinter as tk
 from pathlib import Path
 
@@ -93,7 +94,8 @@ class ApplicationSession:
         self.path = (
             Path(preferences) if preferences else REPOSITORY_ROOT / ".aurora/preferences.json"
         )
-        values, self.preference_error = self.load(self.path)
+        self.orin_password = tk.StringVar(master)
+        values, self.preference_error = self.load(self.path, self.orin_password)
         self.variables = {
             key: (tk.BooleanVar if isinstance(default, bool) else tk.StringVar)(
                 master, value=values[key]
@@ -131,6 +133,8 @@ class ApplicationSession:
                 "Finish the active session before changing its identity, devices, output or control settings."
             )
             return
+        if key == "robot_orin_host" and value.strip() != self._previous[key].strip():
+            self.orin_password.set("")
         self._previous[key] = value
         if key in {"recording_subject", "recording_camera_side", "recording_ble_device"}:
             self.calibration_path = None
@@ -140,7 +144,7 @@ class ApplicationSession:
             )
 
     @staticmethod
-    def load(path):
+    def load(path, orin_password=None):
         values = dict(FIELDS)
         try:
             document = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -160,6 +164,12 @@ class ApplicationSession:
             return values, ""
         except (OSError, ValueError, AttributeError) as error:
             return values, f"Preferences unavailable; defaults loaded: {error}"
+        host = values["robot_orin_host"].strip()
+        login = document.get("orin_login")
+        if (sys.platform == "win32" and orin_password is not None and host
+                and isinstance(login, dict) and login.get("host") == host
+                and isinstance(login.get("password"), str)):
+            orin_password.set(login["password"])
         return values, ""
 
     def bind(self, gui):
@@ -168,13 +178,15 @@ class ApplicationSession:
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(
-            self.path,
-            {
-                "format_version": 1,
-                "preferences": {key: value.get() for key, value in self.variables.items()},
-            },
-        )
+        document = {
+            "format_version": 1,
+            "preferences": {key: value.get() for key, value in self.variables.items()},
+        }
+        host = self.variables["robot_orin_host"].get().strip()
+        password = self.orin_password.get()
+        if sys.platform == "win32" and host and password:
+            document["orin_login"] = {"host": host, "password": password}
+        write_json(self.path, document)
 
     def close(self):
         """Release shared-variable callbacks on the UI thread before destroying Tk."""

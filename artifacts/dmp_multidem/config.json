@@ -1,0 +1,23 @@
+{
+  "format_version": 1,
+  "model_file": "model.npz",
+  "results_file": "results.json",
+  "manifest_file": "dataset_manifest.csv",
+  "channels": [
+    "elbow_flexion",
+    "shoulder_flexion",
+    "shoulder_abduction",
+    "shoulder_rotation_proxy"
+  ],
+  "selected_basis_functions": 15,
+  "sample_count": 201,
+  "tau_s": 7.718000000000001,
+  "ridge_lambda": 0.0001,
+  "derivative_method": "gradient",
+  "deployment_training": "all eligible demonstrations after held-out evaluation",
+  "available_playback_models": [
+    "direct",
+    "single",
+    "multi"
+  ]
+}

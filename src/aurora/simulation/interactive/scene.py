@@ -48,6 +48,29 @@ from aurora.simulation.model.robot_model import (
 )
 
 
+def cup_transfer_positions(
+    table_width_m: float = 0.60, table_depth_m: float = 0.60
+) -> tuple[list[float], list[float]]:
+    """Return the existing scene's cup start and landing-marker positions."""
+    center_x, center_y = TABLE_CENTER_XY
+    bounds = (
+        (center_x - table_width_m / 2, center_y - table_depth_m / 2),
+        (center_x + table_width_m / 2, center_y + table_depth_m / 2),
+    )
+    margin = TARGET_RADIUS_M + 0.01
+    start = [
+        max(bounds[0][0] + margin, -0.20),
+        max(bounds[0][1] + margin, min(bounds[1][1] - margin, 0.60)),
+        TABLE_TOP_HEIGHT_M + TARGET_HEIGHT_M / 2 + 0.002,
+    ]
+    destination = [
+        min(bounds[1][0] - margin, 0.04),
+        max(bounds[0][1] + margin, min(bounds[1][1] - margin, 0.48)),
+        start[2],
+    ]
+    return start, destination
+
+
 class SceneMixin:
     """Build the task scene and manage target collisions."""
 
@@ -62,12 +85,15 @@ class SceneMixin:
         print(f"URDF path: {urdf_path}")
 
         try:
-            physics_client = p.connect(p.GUI)
+            physics_client = p.connect(
+                p.DIRECT if getattr(self.args, "headless", False) else p.GUI
+            )
         except p.error as error:
             raise SystemExit(f"Could not start PyBullet: {error}") from error
 
         if physics_client < 0:
             raise SystemExit("Could not connect to the PyBullet GUI.")
+        self.physics_client = physics_client
 
         self.preview_visible = False
         p.configureDebugVisualizer(p.COV_ENABLE_GUI, 0)
@@ -90,17 +116,9 @@ class SceneMixin:
         self.initialize_table()
 
         # Cup starts on the table's left, to the right of the left shoulder.
-        margin = TARGET_RADIUS_M + 0.01
-        self.target_start_position = [
-            max(self.table_bounds[0][0] + margin, -0.20),
-            max(self.table_bounds[0][1] + margin, min(self.table_bounds[1][1] - margin, 0.60)),
-            TABLE_TOP_HEIGHT_M + TARGET_HEIGHT_M / 2 + 0.002,
-        ]
-        self.target_destination_position = [
-            min(self.table_bounds[1][0] - margin, 0.04),
-            max(self.table_bounds[0][1] + margin, min(self.table_bounds[1][1] - margin, 0.48)),
-            self.target_start_position[2],
-        ]
+        self.target_start_position, self.target_destination_position = cup_transfer_positions(
+            self.args.table_width_cm / 100, self.args.table_depth_cm / 100
+        )
         destination_visual = p.createVisualShape(
             p.GEOM_CYLINDER,
             radius=TARGET_RADIUS_M + 0.005,

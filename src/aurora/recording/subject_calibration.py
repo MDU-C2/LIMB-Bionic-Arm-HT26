@@ -20,6 +20,18 @@ from aurora.sensors.arm_alignment import (
 )
 
 
+# Firmware and capture manifests define sensor 0 as forearm/wrist and sensor 1
+# as upper arm/shoulder. Keep this explicit: ROLES is not a sensor-ID table.
+SENSOR_ID_TO_ROLE = {0: "wrist", 1: "shoulder"}
+
+
+def _sensor_role(sensor_id: object) -> str:
+    try:
+        return SENSOR_ID_TO_ROLE[int(sensor_id)]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"Unknown IMU sensor ID: {sensor_id!r}") from exc
+
+
 def reference_windows(manifest):
     """Use actual cue transitions, not nominal timer durations or GUI polling."""
     steps = manifest["protocol"]["reference_steps"]
@@ -89,7 +101,7 @@ def fit_subject_reference(directory: Path, manifest: dict):
         synced = bool(rows) and all(row.get("synced_host_monotonic_ns") for row in rows)
         clock = "synced_host_monotonic_ns" if synced else "host_monotonic_ns"
         for row in rows:
-            role = ROLES[int(row["sensor"])]
+            role = _sensor_role(row["sensor"])
             stamp = int(row[clock])
             for name, (start, end) in windows.items():
                 if start <= stamp < end:
@@ -150,7 +162,7 @@ def export_aligned_imu(source: Path, destination: Path, profile: dict, *, units)
         writer = csv.DictWriter(output, fieldnames=reader.fieldnames)
         writer.writeheader()
         for row in reader:
-            role = ROLES[int(row["sensor"])]
+            role = _sensor_role(row["sensor"])
             for kind in ("accel", "gyro"):
                 vector = np.asarray([float(row[f"{kind}_{axis}"]) * scale for axis in "xyz"])
                 if not np.isfinite(vector).all():

@@ -19,6 +19,15 @@ def _spatial_scale(displacement, epsilon=SPATIAL_SCALE_EPS_RAD):
     return np.where(np.abs(displacement) < epsilon, 1.0, displacement)
 
 
+def _forcing_scale(displacement, mode="endpoint", epsilon=SPATIAL_SCALE_EPS_RAD):
+    """Return the scale used consistently in forcing fitting and rollout."""
+    if mode == "endpoint":
+        return _spatial_scale(displacement, epsilon)
+    if mode == "absolute":
+        return np.ones_like(displacement, dtype=float)
+    raise ValueError("spatial_scale_mode must be 'endpoint' or 'absolute'")
+
+
 @dataclass
 class DMPModel:
     """Parameters required for DMP rollouts and forcing reconstruction."""
@@ -31,6 +40,7 @@ class DMPModel:
     beta_transformation: float
     tau: float
     n_joints: int
+    spatial_scale_mode: str = "endpoint"
 
 
 def _rbf_normalized(x: np.ndarray, centers: np.ndarray, widths: np.ndarray) -> np.ndarray:
@@ -88,8 +98,10 @@ def _compute_f_target(
     alpha_transformation: float,
     beta_transformation: float,
     diff_g_q0_eps: float,
+    derivative_method: str,
     savgol_window_length: int,
     savgol_polyorder: int,
+    spatial_scale_mode: str,
 ) -> np.ndarray:
     """
     Compute the DMP forcing target for one joint.
@@ -97,7 +109,7 @@ def _compute_f_target(
     dq, ddq = estimate_derivatives(
         q_joint,
         dt=dt,
-        derivative_method="savgol",
+        derivative_method=derivative_method,
         savgol_window_length=savgol_window_length,
         savgol_polyorder=savgol_polyorder,
     )
@@ -105,7 +117,7 @@ def _compute_f_target(
     q0_joint = float(q_joint[0])
     g_joint = float(q_joint[-1])
     g_minus_q0 = g_joint - q0_joint
-    scale = _spatial_scale(g_minus_q0, diff_g_q0_eps)
+    scale = _forcing_scale(g_minus_q0, spatial_scale_mode, diff_g_q0_eps)
 
     f_target = (
         tau**2 * ddq
@@ -127,8 +139,10 @@ def _solve_lwr_like_weights(
     beta_transformation: float,
     ridge_lambda: float,
     diff_g_q0_eps: float,
+    derivative_method: str,
     savgol_window_length: int,
     savgol_polyorder: int,
+    spatial_scale_mode: str,
 ) -> np.ndarray:
     """
     Solve DMP weights with an LWR-style normal-equation solve.
@@ -158,8 +172,10 @@ def _solve_lwr_like_weights(
                 alpha_transformation=alpha_transformation,
                 beta_transformation=beta_transformation,
                 diff_g_q0_eps=diff_g_q0_eps,
+                derivative_method=derivative_method,
                 savgol_window_length=savgol_window_length,
                 savgol_polyorder=savgol_polyorder,
+                spatial_scale_mode=spatial_scale_mode,
             )
 
             b += phi.T @ f_target
@@ -177,6 +193,10 @@ def fit(
     alpha_canonical: float,
     alpha_transformation: float,
     beta_transformation: float,
+    *,
+    ridge_lambda: float = 1e-6,
+    derivative_method: str = "savgol",
+    spatial_scale_mode: str = "endpoint",
 ) -> DMPModel:
     """
     Fit a DMP from a list of joint trajectories.
@@ -195,6 +215,13 @@ def fit(
         raise ValueError("dt must be finite and positive")
     if n_basis_functions < 1:
         raise ValueError("n_basis_functions must be at least 1")
+    if not np.isfinite(ridge_lambda) or ridge_lambda < 0:
+        raise ValueError("ridge_lambda must be finite and nonnegative")
+    derivative_method = derivative_method.strip().lower()
+    if derivative_method not in {"gradient", "savgol"}:
+        raise ValueError("derivative_method must be 'gradient' or 'savgol'")
+    if spatial_scale_mode not in {"endpoint", "absolute"}:
+        raise ValueError("spatial_scale_mode must be 'endpoint' or 'absolute'")
     transformation_parameters = (
         alpha_canonical,
         alpha_transformation,
@@ -216,7 +243,6 @@ def fit(
     centers, widths = _centers_and_widths(alpha_canonical, n_basis_functions)
     phi = _rbf_normalized(phase, centers, widths) * phase[:, None]
 
-    ridge_lambda = 1e-6
     diff_g_q0_eps = SPATIAL_SCALE_EPS_RAD
     savgol_window_length = 11
     savgol_polyorder = 3
@@ -232,8 +258,10 @@ def fit(
         beta_transformation=beta_transformation,
         ridge_lambda=ridge_lambda,
         diff_g_q0_eps=diff_g_q0_eps,
+        derivative_method=derivative_method,
         savgol_window_length=savgol_window_length,
         savgol_polyorder=savgol_polyorder,
+        spatial_scale_mode=spatial_scale_mode,
     )
 
     model = DMPModel(
@@ -245,6 +273,7 @@ def fit(
         beta_transformation=beta_transformation,
         tau=tau,
         n_joints=n_joints,
+        spatial_scale_mode=spatial_scale_mode,
     )
     return model
 
@@ -277,33 +306,66 @@ def rollout_simple(
     dt: float,
 ) -> np.ndarray:
     """Generate a trajectory with Euler integration."""
+    generated, _, _ = rollout_stateful(model, q0, g, tau, dt)
+    return generated
+
+
+def rollout_stateful(
+    model: DMPModel,
+    q0: np.ndarray,
+    g: np.ndarray,
+    tau: float,
+    dt: float,
+    *,
+    initial_velocity: np.ndarray | None = None,
+    integration_substeps: int = 1,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Generate a DMP trajectory while exposing/accepting its dynamic state."""
     q0, goal, n_steps = _validate_rollout_inputs(model, q0, g, tau, dt)
     generated = np.zeros((n_steps, model.n_joints))
+    velocities = np.zeros_like(generated)
+    accelerations = np.zeros_like(generated)
     position = q0.copy()
-    velocity = np.zeros_like(position)
+    velocity = (
+        np.zeros_like(position)
+        if initial_velocity is None
+        else np.asarray(initial_velocity, dtype=float).copy()
+    )
+    if velocity.shape != position.shape or not np.all(np.isfinite(velocity)):
+        raise ValueError("initial_velocity must match q0 and contain finite values")
+    if not isinstance(integration_substeps, int) or integration_substeps < 1:
+        raise ValueError("integration_substeps must be a positive integer")
     generated[0] = position
-    spatial_scale = _spatial_scale(goal - q0)
+    velocities[0] = velocity
+    spatial_scale = _forcing_scale(
+        goal - q0,
+        getattr(model, "spatial_scale_mode", "endpoint"),
+    )
 
     time_value = 0.0
+    internal_dt = dt / integration_substeps
     for step_index in range(1, n_steps):
-        phase = canonical_phase(
-            time_value,
-            tau=tau,
-            alpha_canonical=model.alpha_canonical,
-        )
-        activations = np.exp(-model.widths * (phase - model.centers) ** 2)
-        normalized_activations = activations / (activations.sum() + 1e-10)
+        for _ in range(integration_substeps):
+            phase = canonical_phase(
+                time_value,
+                tau=tau,
+                alpha_canonical=model.alpha_canonical,
+            )
+            activations = np.exp(-model.widths * (phase - model.centers) ** 2)
+            normalized_activations = activations / (activations.sum() + 1e-10)
 
-        # The basis activations are shared by every joint, so calculate them once.
-        forcing = phase * (model.weights @ normalized_activations)
-        acceleration = (
-            model.alpha_transformation * model.beta_transformation * (goal - position)
-            - model.alpha_transformation * tau * velocity
-            + spatial_scale * forcing
-        ) / tau**2
-        velocity += acceleration * dt
-        position += velocity * dt
+            # The basis activations are shared by every joint, so calculate them once.
+            forcing = phase * (model.weights @ normalized_activations)
+            acceleration = (
+                model.alpha_transformation * model.beta_transformation * (goal - position)
+                - model.alpha_transformation * tau * velocity
+                + spatial_scale * forcing
+            ) / tau**2
+            velocity += acceleration * internal_dt
+            position += velocity * internal_dt
+            time_value += internal_dt
         generated[step_index] = position
-        time_value += dt
+        velocities[step_index] = velocity
+        accelerations[step_index] = acceleration
 
-    return generated
+    return generated, velocities, accelerations

@@ -1,0 +1,217 @@
+{
+  "status": "complete",
+  "dataset": {
+    "archive": "D:\\processed.zip",
+    "recordings_inspected": 330,
+    "accepted_recordings": 321,
+    "rejected_recordings": 9,
+    "wrist_measurements_available": 321,
+    "emg_used": false,
+    "finger_or_grip_used": false,
+    "original_modified": false
+  },
+  "split": {
+    "train": {
+      "participants": [
+        "S02",
+        "S04",
+        "S05",
+        "S07",
+        "S09",
+        "S10",
+        "S100",
+        "S11",
+        "S13",
+        "S14",
+        "S16",
+        "S17",
+        "S18",
+        "S20",
+        "S21",
+        "S22",
+        "S25",
+        "S27",
+        "S28",
+        "S30",
+        "S97",
+        "S98"
+      ],
+      "recordings": 245
+    },
+    "validation": {
+      "participants": [
+        "S12",
+        "S15",
+        "S24",
+        "S26"
+      ],
+      "recordings": 41
+    },
+    "test": {
+      "participants": [
+        "S06",
+        "S19",
+        "S23",
+        "S29"
+      ],
+      "recordings": 35
+    }
+  },
+  "diagnosis": {
+    "raw_median_range_deg": {
+      "elbow_flexion": 65.9269414451827,
+      "shoulder_flexion": 63.784102564102646,
+      "shoulder_abduction": 31.281668571428575,
+      "shoulder_rotation_proxy": 66.36116427986904
+    },
+    "full_dtw_pointwise_median_range_deg": {
+      "elbow_flexion": 52.769586013524645,
+      "shoulder_flexion": 38.13413953488371,
+      "shoulder_abduction": 22.703299418604644,
+      "shoulder_rotation_proxy": 30.72214075286416
+    },
+    "baseline_dmp_range_deg": {
+      "elbow_flexion": 2.74391099300357,
+      "shoulder_flexion": 1.7026135710450225,
+      "shoulder_abduction": 7.8398733747207245,
+      "shoulder_rotation_proxy": 32.49741855404734
+    },
+    "corrected_phase_dmp_range_deg": {
+      "elbow_flexion": 38.323219991852106,
+      "shoulder_flexion": 23.123204491861575,
+      "shoulder_abduction": 20.207186217800498,
+      "shoulder_rotation_proxy": 21.27099773689892
+    },
+    "primary_cause": "whole-task DMP forcing and endpoint scaling cancel opposing reach/transport/retreat motion when the task begins and ends near similar poses",
+    "secondary_cause": "whole-trajectory DTW and averaging reduce amplitude but do not explain the near-static baseline rollout",
+    "robot_mapping": "fixed signed linear mapping preserves channel ranges; it is not the source of the waving trajectory"
+  },
+  "phase_identification": {
+    "method": "two low-wrist-speed dwell regions inside the measured movement interval; no trajectory filtering",
+    "interpretation": "pickup and placement are kinematic dwell proxies, not verified cup-contact events",
+    "median_boundary_fraction": {
+      "start": 0.0,
+      "reach_end": 0.195,
+      "pickup_end": 0.255,
+      "transport_end": 0.61,
+      "placement_end": 0.67,
+      "end": 1.0
+    },
+    "all_accepted_recordings_segmented": true
+  },
+  "training": {
+    "candidate_basis_functions": [
+      15,
+      30,
+      50,
+      100
+    ],
+    "validation": [
+      {
+        "movement_patterns": 1,
+        "basis_functions": 15,
+        "joint_rmse_deg": 13.05180823958194,
+        "shape_correlation_mean": 0.49664630053025394,
+        "jerk_rms_rad_s3": 68.56655170829934
+      },
+      {
+        "movement_patterns": 1,
+        "basis_functions": 30,
+        "joint_rmse_deg": 13.008271093669753,
+        "shape_correlation_mean": 0.4981250073601665,
+        "jerk_rms_rad_s3": 67.14713608464123
+      },
+      {
+        "movement_patterns": 1,
+        "basis_functions": 50,
+        "joint_rmse_deg": 12.992927550013535,
+        "shape_correlation_mean": 0.49975707410072867,
+        "jerk_rms_rad_s3": 66.86308758836842
+      },
+      {
+        "movement_patterns": 1,
+        "basis_functions": 100,
+        "joint_rmse_deg": 12.611603548495584,
+        "shape_correlation_mean": 0.511860220533603,
+        "jerk_rms_rad_s3": 60.87653137309085
+      }
+    ],
+    "selected_basis_functions": 100,
+    "selected_movement_patterns": 1,
+    "deployment_pattern": 0,
+    "final_pattern_recordings": [
+      321
+    ],
+    "canonical_endpoint_source": {
+      "participant": "S25",
+      "session": "T005_20261119_112753_935855",
+      "selection": "nearest observed medoid candidate in the largest displacement-pattern family with an unclipped DMP rollout; no workspace or cup metric used"
+    },
+    "ridge_lambda": 0.0001,
+    "final_refit_recordings": 321
+  },
+  "test_evaluation": {
+    "independent": true,
+    "selection": "within 1% of best validation joint RMSE, minimize validation jerk, then prefer fewer movement families and basis functions",
+    "natural_phase_dmp": {
+      "joint_rmse_deg": 11.596227715459968,
+      "joint_rmse_by_channel_deg": {
+        "elbow_flexion": 13.230002420478758,
+        "shoulder_flexion": 11.497495266228416,
+        "shoulder_abduction": 9.481834651772157,
+        "shoulder_rotation_proxy": 11.864208322043321
+      },
+      "maximum_joint_error_deg": 129.39635328916887,
+      "shape_correlation_mean": 0.5461407563160979,
+      "movement_range_ratio_median_by_channel": {
+        "elbow_flexion": 0.7459130978290788,
+        "shoulder_flexion": 0.8409898517393836,
+        "shoulder_abduction": 1.1359842197245464,
+        "shoulder_rotation_proxy": 0.8128658435480398
+      },
+      "peak_velocity_deg_s_p95_by_channel": {
+        "elbow_flexion": 389.0925188582024,
+        "shoulder_flexion": 367.9370524883058,
+        "shoulder_abduction": 350.48462929744454,
+        "shoulder_rotation_proxy": 371.926826407522
+      },
+      "recorded_peak_velocity_deg_s_p95_by_channel": {
+        "elbow_flexion": 641.4898664901019,
+        "shoulder_flexion": 605.3773644772599,
+        "shoulder_abduction": 322.72328668016974,
+        "shoulder_rotation_proxy": 1282.7263547578282
+      },
+      "peak_acceleration_deg_s2_p95_by_channel": {
+        "elbow_flexion": 9872.287964553272,
+        "shoulder_flexion": 10514.680594250663,
+        "shoulder_abduction": 9331.807299880227,
+        "shoulder_rotation_proxy": 9496.405847597724
+      },
+      "recorded_peak_acceleration_deg_s2_p95_by_channel": {
+        "elbow_flexion": 23902.28250409809,
+        "shoulder_flexion": 23527.100005908087,
+        "shoulder_abduction": 10133.592945883369,
+        "shoulder_rotation_proxy": 56575.996889406175
+      },
+      "jerk_rms_rad_s3": 59.70295840988147,
+      "recorded_jerk_rms_rad_s3": 469.30675300971666,
+      "execution_time_s": 7.36641,
+      "recorded_duration_median_s": 7.703,
+      "evaluated_recordings": 35
+    }
+  },
+  "baseline": {
+    "path": "C:\\Users\\cmr21001\\Desktop\\Clone\\artifacts\\dmp_multidem\\model.npz",
+    "sha256": "de06e82897af917844246fa3b28c779fa803c8f7915e72b4e73624fae992fc7a",
+    "preserved": true
+  },
+  "saved_model": "C:\\Users\\cmr21001\\Desktop\\Clone\\artifacts\\dmp_natural_motion_v7\\model.npz",
+  "limitations": [
+    "The processed files contain wrist kinematics but no reliable physical cup-contact event labels.",
+    "Pickup/placement boundaries therefore denote measured dwell regions and cannot prove grasp/release.",
+    "Finger control is intentionally excluded, so playback evaluates arm reaching and does not attach or move the cup.",
+    "All four joint trajectories are camera-derived; camera shoulder rotation remains a proxy.",
+    "Camera-to-robot workspace registration and IMU sensor-to-arm calibration remain unavailable.",
+    "No cup/target position, IK, hardcoded waypoint, or endpoint correction was used for training or selection."
+  ]
+}

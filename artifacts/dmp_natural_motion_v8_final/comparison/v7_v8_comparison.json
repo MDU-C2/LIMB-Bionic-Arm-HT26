@@ -1,0 +1,148 @@
+{
+  "dataset_modified": false,
+  "spatial_correction": false,
+  "independent_test": {
+    "v7": {
+      "joint_rmse_deg": 11.596227715459968,
+      "joint_rmse_by_channel_deg": {
+        "elbow_flexion": 13.230002420478758,
+        "shoulder_flexion": 11.497495266228416,
+        "shoulder_abduction": 9.481834651772157,
+        "shoulder_rotation_proxy": 11.864208322043321
+      },
+      "maximum_joint_error_deg": 129.39635328916887,
+      "shape_correlation_mean": 0.5461407563160979,
+      "movement_range_ratio_median_by_channel": {
+        "elbow_flexion": 0.7459130978290788,
+        "shoulder_flexion": 0.8409898517393836,
+        "shoulder_abduction": 1.1359842197245464,
+        "shoulder_rotation_proxy": 0.8128658435480398
+      },
+      "peak_velocity_deg_s_p95_by_channel": {
+        "elbow_flexion": 389.0925188582024,
+        "shoulder_flexion": 367.9370524883058,
+        "shoulder_abduction": 350.48462929744454,
+        "shoulder_rotation_proxy": 371.926826407522
+      },
+      "recorded_peak_velocity_deg_s_p95_by_channel": {
+        "elbow_flexion": 641.4898664901019,
+        "shoulder_flexion": 605.3773644772599,
+        "shoulder_abduction": 322.72328668016974,
+        "shoulder_rotation_proxy": 1282.7263547578282
+      },
+      "peak_acceleration_deg_s2_p95_by_channel": {
+        "elbow_flexion": 9872.287964553272,
+        "shoulder_flexion": 10514.680594250663,
+        "shoulder_abduction": 9331.807299880227,
+        "shoulder_rotation_proxy": 9496.405847597724
+      },
+      "recorded_peak_acceleration_deg_s2_p95_by_channel": {
+        "elbow_flexion": 23902.28250409809,
+        "shoulder_flexion": 23527.100005908087,
+        "shoulder_abduction": 10133.592945883369,
+        "shoulder_rotation_proxy": 56575.996889406175
+      },
+      "jerk_rms_rad_s3": 59.70295840988147,
+      "recorded_jerk_rms_rad_s3": 469.30675300971666,
+      "execution_time_s": 7.36641,
+      "recorded_duration_median_s": 7.703,
+      "evaluated_recordings": 35
+    },
+    "v8": {
+      "joint_rmse_deg": 11.033913164947833,
+      "joint_rmse_by_channel_deg": {
+        "elbow_flexion": 12.305938140868232,
+        "shoulder_flexion": 12.252050416542831,
+        "shoulder_abduction": 6.455453386920621,
+        "shoulder_rotation_proxy": 11.9902972256466
+      },
+      "maximum_joint_error_deg": 132.09023792884634,
+      "shape_correlation_mean": 0.5710821141685514,
+      "movement_range_ratio_median_by_channel": {
+        "elbow_flexion": 0.731949978596444,
+        "shoulder_flexion": 0.8052036676964333,
+        "shoulder_abduction": 0.8037511464538045,
+        "shoulder_rotation_proxy": 0.6975641434092102
+      },
+      "peak_velocity_deg_s_p95_by_channel": {
+        "elbow_flexion": 290.9563304837082,
+        "shoulder_flexion": 273.6240531217268,
+        "shoulder_abduction": 263.1807406807473,
+        "shoulder_rotation_proxy": 285.9155723369043
+      },
+      "recorded_peak_velocity_deg_s_p95_by_channel": {
+        "elbow_flexion": 641.4898664901019,
+        "shoulder_flexion": 605.3773644772599,
+        "shoulder_abduction": 322.72328668016974,
+        "shoulder_rotation_proxy": 1282.7263547578282
+      },
+      "peak_acceleration_deg_s2_p95_by_channel": {
+        "elbow_flexion": 8024.424624172195,
+        "shoulder_flexion": 7222.581085074511,
+        "shoulder_abduction": 6995.6693756741415,
+        "shoulder_rotation_proxy": 7667.140628723542
+      },
+      "recorded_peak_acceleration_deg_s2_p95_by_channel": {
+        "elbow_flexion": 23902.28250409809,
+        "shoulder_flexion": 23527.100005908087,
+        "shoulder_abduction": 10133.592945883369,
+        "shoulder_rotation_proxy": 56575.996889406175
+      },
+      "jerk_rms_rad_s3": 26.64056440612749,
+      "recorded_jerk_rms_rad_s3": 469.30675300971666,
+      "execution_time_s": 7.36641,
+      "recorded_duration_median_s": 7.703,
+      "evaluated_recordings": 35
+    }
+  },
+  "direction_reversals_above_5_percent_velocity": {
+    "recorded_raw": {
+      "elbow_flexion": 13,
+      "shoulder_flexion": 20,
+      "shoulder_abduction": 12,
+      "shoulder_rotation_proxy": 13
+    },
+    "recorded_aligned": {
+      "elbow_flexion": 9,
+      "shoulder_flexion": 12,
+      "shoulder_abduction": 12,
+      "shoulder_rotation_proxy": 7
+    },
+    "v7_dmp": {
+      "elbow_flexion": 4,
+      "shoulder_flexion": 8,
+      "shoulder_abduction": 5,
+      "shoulder_rotation_proxy": 6
+    },
+    "v8_dmp": {
+      "elbow_flexion": 3,
+      "shoulder_flexion": 6,
+      "shoulder_abduction": 3,
+      "shoulder_rotation_proxy": 2
+    }
+  },
+  "end_effector_vertical_reversals_above_5_percent_velocity": {
+    "recorded_raw": 19,
+    "recorded_aligned": 11,
+    "v7_dmp": 13,
+    "v8_dmp": 5,
+    "v7_pybullet_actual": 51,
+    "v8_pybullet_actual": 7
+  },
+  "motion_only_playback": {
+    "v7": {
+      "constraint_safe_duration_s": 66.46199961106323,
+      "command_actual_rmse_deg": 3.0790003310662715,
+      "maximum_tracking_error_deg": 13.87405599584442,
+      "joint_limit_violations": 0,
+      "clipped_values": 0
+    },
+    "v8": {
+      "constraint_safe_duration_s": 49.81703053248582,
+      "command_actual_rmse_deg": 1.6203632789285858,
+      "maximum_tracking_error_deg": 15.650227595393638,
+      "joint_limit_violations": 0,
+      "clipped_values": 0
+    }
+  }
+}

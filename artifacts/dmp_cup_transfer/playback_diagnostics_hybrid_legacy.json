@@ -1,0 +1,107 @@
+{
+  "method": "phase",
+  "samples": 201,
+  "clipped_values": 0,
+  "joint_limit_violations": 0,
+  "completed": true,
+  "recorded_duration_s": 7.6960500000000005,
+  "constraint_safe_duration_s": 14.827230042852722,
+  "simulated_duration_s": 14.833333333333334,
+  "command_actual_rmse_deg": 0.8956959822662525,
+  "maximum_tracking_error_deg": 3.3321728329944817,
+  "command_max_velocity_deg_s": [
+    20.37280879494144,
+    12.087885876782991,
+    9.377948383692072,
+    13.650489723403538
+  ],
+  "actual_max_velocity_deg_s": [
+    22.858320065177615,
+    12.735017424321882,
+    10.404618810215176,
+    13.971659456275347
+  ],
+  "command_max_acceleration_deg_s2": [
+    19.597902860228267,
+    11.628107620467176,
+    13.459577567015657,
+    19.591686554753096
+  ],
+  "actual_max_acceleration_deg_s2": [
+    644.3293778801625,
+    218.5412931222853,
+    236.7846046457995,
+    32.202361896790066
+  ],
+  "motor_command_max_velocity_deg_s": [
+    21.99905431176606,
+    12.171057704776986,
+    10.0,
+    13.856776720173055
+  ],
+  "motor_command_max_acceleration_deg_s2": [
+    20.000000000000036,
+    15.000000000000053,
+    15.000000000000053,
+    20.000000000000036
+  ],
+  "minimum_cup_distance_m": 0.0819575114179679,
+  "minimum_target_distance_m": 0.02396351684507196,
+  "phase_minimum_cup_distance_m": [
+    0.11289401866409966,
+    0.10493515964887201,
+    0.1029348680575759,
+    0.0951704295046849,
+    0.0819575114179679
+  ],
+  "phase_minimum_target_distance_m": [
+    0.2672537766888718,
+    0.21370158472639364,
+    0.0941826993988319,
+    0.02396351684507196,
+    0.03740256215906059
+  ],
+  "phase_contact_detected": [
+    true,
+    true,
+    false,
+    true,
+    true
+  ],
+  "contact_detected": true,
+  "grasped": true,
+  "transported": true,
+  "released": true,
+  "retreated": true,
+  "model": "C:\\Users\\cmr21001\\Desktop\\Clone\\artifacts\\dmp_cup_transfer\\model.npz",
+  "model_modified": false,
+  "dataset_modified": false,
+  "recorded_dataset_durations": {
+    "count": 321,
+    "p05_s": 7.547000000000001,
+    "median_s": 7.718000000000001,
+    "p95_s": 7.812
+  },
+  "kinematic_reachability": {
+    "pickup_fk_error_m": 0.06901909000041383,
+    "placement_ik_error_m": 0.03180652660092894,
+    "retreat_peak_ik_error_m": 0.07989701237662378,
+    "retreat_end_ik_error_m": 0.0021274645852406484
+  },
+  "phase_time_scale": {
+    "reach": 1.7378543239978947,
+    "pickup": 4.634490873066513,
+    "transport": 1.0891407497521608,
+    "placement": 4.1965107728338555,
+    "retreat": 1.8238404953252836
+  },
+  "phase_safe_duration_s": {
+    "reach": 3.1998764096908436,
+    "pickup": 2.14196899171388,
+    "transport": 2.144245851074567,
+    "placement": 1.9395433489883516,
+    "retreat": 5.40159544138508
+  },
+  "grasp_contract": "requires grip point within 0.105 m (0.10 m safe distance plus 5 mm contact-solver tolerance) and physical hand/finger contact",
+  "release_contract": "requires a contact-secured cup within 0.06 m of the unchanged target"
+}

@@ -241,6 +241,47 @@ TOOLS = {
         ("numpy", "scipy", "pybullet"),
         "Robot trajectory preview with position/speed limits. The inherited angles-only fit uses a one-second movement. This is separate from motor physics.",
     ),
+    "multidem_dmp_play": Tool(
+        "Play trained multi-demonstration DMP",
+        "aurora.simulation.dmp.multidem_playback",
+        (
+            Setting(
+                "model",
+                "Trained model file",
+                "--model",
+                "artifacts/dmp_cup_transfer/model.npz",
+                "file",
+            ),
+            Setting(
+                "method",
+                "Playback model",
+                "--method",
+                "phase",
+                "choice",
+                ("direct", "single", "multi", "phase", "hybrid"),
+            ),
+            Setting(
+                "speed",
+                "Initial speed multiplier",
+                "--speed",
+                1.0,
+                "float",
+                minimum=0.25,
+                maximum=1.0,
+            ),
+            Setting(
+                "auto_grasp",
+                "Contact-gated simulated grasp/release",
+                "--auto-grasp",
+                False,
+                "bool",
+            ),
+            Setting("loop", "Loop playback", "--loop", False, "bool"),
+            Setting("headless", "Validate once without a window", "--headless", False, "bool"),
+        ),
+        ("numpy", "scipy", "pybullet"),
+        "Uses the saved real-data artifact with constraint-safe motor playback. Phase playback restores the existing table, cup, and target scene. Optional simulated grasp requires proximity and physical contact; it does not use EMG or hardware.",
+    ),
     "mimic_sim": Tool(
         "Run synthetic Human Mimic",
         "aurora.simulation.mimic_simulation",
@@ -818,7 +859,9 @@ def arguments_for(key: str, values: dict) -> list[str]:
         values.get("window", 200)
     ):
         raise ValueError("Window overlap must be shorter than the window.")
-    if key in {"dmp_play", "pose_play"} and values.get("loop") and values.get("headless"):
+    if key in {"dmp_play", "multidem_dmp_play", "pose_play"} and values.get(
+        "loop"
+    ) and values.get("headless"):
         raise ValueError("Choose either looping preview or one headless validation.")
     if (
         key == "dmp_experiment"

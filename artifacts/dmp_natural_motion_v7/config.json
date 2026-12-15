@@ -1,0 +1,16 @@
+{
+  "format_version": 1,
+  "model_file": "model.npz",
+  "phase_names": [
+    "reach",
+    "pickup",
+    "transport",
+    "placement",
+    "retreat"
+  ],
+  "phase_samples": 41,
+  "selected_basis_functions": 100,
+  "selected_movement_patterns": 1,
+  "deployment_pattern": 0,
+  "playback": "python -m aurora.simulation.dmp.multidem_playback --model C:\\Users\\cmr21001\\Desktop\\Clone\\artifacts\\dmp_natural_motion_v7\\model.npz --method phase"
+}

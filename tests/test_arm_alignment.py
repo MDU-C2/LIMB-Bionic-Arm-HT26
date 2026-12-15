@@ -138,7 +138,7 @@ class ArmAlignmentTests(unittest.TestCase):
                     {"phase": "reference", "reference_step": step, "host_monotonic_ns": start_ns}
                 )
                 if name in stages:
-                    for sensor, role in enumerate(("shoulder", "wrist")):
+                    for sensor, role in ((1, "shoulder"), (0, "wrist")):
                         values = stages[name][role]
                         for index, stamp in enumerate(values.time_s):
                             host = start_ns + round(stamp * 1e9)
@@ -276,7 +276,7 @@ class ArmAlignmentTests(unittest.TestCase):
             with source.open("w", encoding="utf-8", newline="") as output:
                 writer = csv.DictWriter(output, fieldnames=fields)
                 writer.writeheader()
-                for sensor, role in enumerate(("shoulder", "wrist")):
+                for sensor, role in ((1, "shoulder"), (0, "wrist")):
                     raw_accel = np.array([0.2, -0.3, 0.8]) @ mounting[role]
                     raw_gyro = np.array([15, -10, 4]) @ mounting[role] + bias[role]
                     writer.writerow(

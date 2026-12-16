@@ -12,94 +12,29 @@ import numpy as np
 from aurora.robot.oak_twin import StereoReplay
 from aurora.sensors.camera.front_arm_pose import FrontArmPose, depth_landmarks
 from aurora.simulation.interactive.settings import LOWERED_POSE_DEG
-from aurora.sensors.camera.rgb_arm_pose import robot_geometry
+from aurora.robot.twin_overlay import CupMarker, RobotOverlay, show_fingers
+from aurora.sensors.camera.cup_detection import CupDetector
 
 WINDOW = "AURORA | Robot video and arm twin"
 
 
-def finger_rays(gray, origin, down, across, scale, angles, radii):
-    """Find separate dark finger silhouettes along an arc around the joint."""
-    turns = np.deg2rad(angles)
-    directions = np.cos(turns[:, None]) * down + np.sin(turns[:, None]) * across
-    samples = origin + directions[:, None] * (scale * radii[:, None])
-    values = cv2.remap(gray, samples.astype(np.float32), None, cv2.INTER_LINEAR,
-                       borderMode=cv2.BORDER_CONSTANT, borderValue=255)
-    dark = values < 68
-    visible = dark[:, 3:12].mean(axis=1) > .66
-    edges = np.flatnonzero(np.diff(np.r_[False, visible, False].astype(int)))
-    rays = []
-    for first, last in edges.reshape(-1, 2):
-        if last - first < 3 or last - first > 48:
-            continue
-        mid = (first + last) // 2
-        support = dark[mid - 1:mid + 2].mean(axis=0) > .5
-        gaps = np.flatnonzero(~support[8:-1] & ~support[9:])
-        end = 8 + gaps[0] if gaps.size else len(radii) - 1
-        rays.append((angles[mid], origin + directions[mid] * scale * radii[end]))
-    return rays
-
-
-def hand_outline(image, points):
-    _, elbow, wrist, palm = points
-    scale = np.linalg.norm(wrist - elbow)
-    down = (wrist - elbow) / scale
-    across = np.array([-down[1], down[0]])
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    knuckles = palm + scale * (.19 * down - .05 * across)
-    thumb = palm + scale * (.07 * across)
-    fingers = finger_rays(gray, knuckles, down, across, scale,
-                          np.arange(-26, 93), np.linspace(.09, .36, 28))
-    thumbs = finger_rays(gray, thumb, down, across, scale,
-                         np.arange(37, 115), np.linspace(.06, .23, 24))
-    return knuckles, fingers, thumb, thumbs
-
-
-def draw_tracking(image, points, outline):
-    size = image.shape[0]
-    width = max(2, round(size / 320))
-    pixels = np.rint(points).astype(np.int32)
-    cv2.polylines(image, [pixels], False, (46, 236, 154), width, cv2.LINE_AA)
-    for point, label in zip(pixels, ("Shoulder", "Elbow", "Wrist", "Palm"), strict=True):
-        x, y = point
-        cv2.circle(image, point, width * 2, (46, 236, 154), -1, cv2.LINE_AA)
-        anchor = (min(x + 12, image.shape[1] - int(size * .12)), max(18, y + 5))
-        for stroke, color in [(4, (15, 20, 25)), (1, (255, 255, 255))]:
-            cv2.putText(image, label, anchor, cv2.FONT_HERSHEY_SIMPLEX, size / 1420,
-                        color, stroke, cv2.LINE_AA)
-    knuckles, fingers, thumb, thumbs = outline
-    for origin, rays in ((knuckles, fingers), (thumb, thumbs)):
-        for _, tip in rays:
-            end = tuple(np.rint(tip).astype(int))
-            cv2.line(image, tuple(np.rint(origin).astype(int)), end, (45, 202, 255), 2, cv2.LINE_AA)
-            cv2.circle(image, end, width + 1, (45, 202, 255), -1, cv2.LINE_AA)
-
-
 class VideoTracker:
-    def __init__(self, stereo=None):
+    def __init__(self, stereo=None, detector=None):
+        self.overlay = RobotOverlay(detector)
         self.pose = None
         self.stereo = stereo
-        self.front = FrontArmPose()
+        self.front = FrontArmPose(stereo.mode if stereo else "performance")
 
     def track(self, frame, index=0):
         depth = self.stereo.read(index, frame) if self.stereo else None
-        layout = robot_geometry(cv2, frame)
-        if layout is None:
+        intrinsics = self.stereo.intrinsics if self.stereo else None
+        points, _ = self.overlay.update(frame, frame, depth, intrinsics)
+        if points is None:
             return None
-        _, points = layout
-        outline = hand_outline(frame, points)
-        draw_tracking(frame, points, outline)
-        _, fingers, _, thumbs = outline
         upper, lower = np.diff(points[:3], axis=0)
         swing = degrees(atan2(-upper[0], upper[1]))
         bend = degrees(atan2(-lower[0], lower[1])) - swing
-        # The edge-on hand often hides several fingers behind one another.
-        # Map the two visible extremes to finger groups, keeping lost cues still.
-        previous = self.pose if self.pose is not None else np.zeros(5)
-        curls = previous[2:5].copy()
-        if fingers:
-            curls[:2] = np.clip((np.array([fingers[-1][0], fingers[0][0]]) - 5) / 75, 0, 1)
-        if thumbs:
-            curls[2] = np.clip((86 - thumbs[0][0]) / 55, 0, 1)
+        curls = self.overlay.curls if self.overlay.curls is not None else np.zeros(3)
         pose = np.array([swing, np.clip(bend, 0, 130), *curls])
         if self.stereo:
             positions = depth_landmarks(points, depth, frame.shape[1::-1], self.stereo.intrinsics)
@@ -108,15 +43,18 @@ class VideoTracker:
                     self.front.calibrate(positions, LOWERED_POSE_DEG)
                 except ValueError:
                     return None
-            source = self.stereo.frames[index]
+            source = self.stereo.timestamps[self.stereo.frames[index]]
             if self.front.stamp == source:
                 return self.pose
             self.front.observe(positions, source)
             if self.front.stamp != source:
                 return None
-            pose[1] = self.front.pose["elbow_x"]
-            pose = np.append(pose, self.front.pose["shoulder_y"])
-        self.pose = pose if self.pose is None else .65 * previous + .35 * pose
+            pose[1] = self.front.display_pose["elbow_x"]
+            pose = np.append(pose, self.front.display_pose["shoulder_y"])
+        if self.pose is not None:
+            count = 1 if self.stereo else 2
+            pose[:count] = .65 * self.pose[:count] + .35 * pose[:count]
+        self.pose = pose
         return self.pose
 
 
@@ -127,6 +65,7 @@ class VideoTwin:
 
         self.p = p
         self.arm = AuroraArm()
+        self.cup = CupMarker(p, (0, 0, 0))
         self.body = load_left_arm(p, (0, 0, 0))
         self.joints = build_joint_index_map(self.body, p)
         visual = p.createVisualShape(p.GEOM_MESH, fileName=str(SIM_DIR / "arm" / "limb1_torso.stl"),
@@ -138,7 +77,6 @@ class VideoTwin:
 
     def render(self, pose):
         from aurora.simulation.interactive.arm_control import set_pose, sync_to_pybullet
-        from aurora.simulation.model.joint_limits import finger_joint_angles_rad
 
         p = self.p
         swing, bend, front, back, thumb = pose[:5]
@@ -157,10 +95,7 @@ class VideoTwin:
         sync_to_pybullet(self.arm, self.body, self.joints, p, use_motors=False)
         # Fixed side view of the palm for the offline projection.
         p.resetJointState(self.body, self.joints["wrist_rotation"], np.pi - .35)
-        for curl, group in ((thumb, ("thumb",)), (front, ("index", "middle")), (back, ("ring", "pinky"))):
-            for name, value in finger_joint_angles_rad(curl).items():
-                if name.startswith(group):
-                    p.resetJointState(self.body, self.joints[name], value)
+        show_fingers(p, self.body, self.joints, (front, back, thumb))
         rgba = p.getCameraImage(312, 480, self.view, self.projection,
                                 renderer=p.ER_TINY_RENDERER)[2]
         return cv2.cvtColor(np.asarray(rgba), cv2.COLOR_RGBA2BGR)
@@ -177,6 +112,7 @@ def comparison_frame(frame, tracker, twin, index=0):
         label = "Waiting for RGB + depth" if tracker.stereo else "Tracking lost"
     else:
         label = "Twin  /  RGB + depth" if tracker.stereo else "Twin  /  RGB estimate"
+    twin.cup.update(tracker.overlay.cup)
     rendered = twin.render(pose)
     height = frame.shape[0]
     rendered = cv2.resize(rendered, (round(height * .65), height))
@@ -195,6 +131,7 @@ def play_video(path, closing):
         cache = str(Path(directory) / "comparison.avi")
         video = cv2.VideoCapture(str(path))
         writer = None
+        detector = None
         try:
             if not video.isOpened():
                 raise ValueError("Cannot open this video. Choose a readable MOV or MP4.")
@@ -206,7 +143,10 @@ def play_video(path, closing):
             cv2.resizeWindow(WINDOW, 880, 660)
             p.connect(p.DIRECT)
             twin = VideoTwin(p)
-            tracker = VideoTracker(StereoReplay.open(path))
+            detector = CupDetector(cv2, np)
+            if detector.status != "ready":
+                print("Cup detection unavailable. Replaying arm tracking only.", flush=True)
+            tracker = VideoTracker(StereoReplay.open(path), detector)
             if tracker.stereo:
                 print("Replaying synchronized OAK-D RGB and depth.", flush=True)
             print("Preparing video twin. Playback starts after rendering.", flush=True)
@@ -258,6 +198,8 @@ def play_video(path, closing):
                     video.set(cv2.CAP_PROP_POS_FRAMES, 0)
                     paused = False
         finally:
+            if detector is not None:
+                detector.close()
             video.release()
             if writer is not None:
                 writer.release()

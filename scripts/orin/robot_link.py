@@ -334,6 +334,7 @@ class Bench:
         self.servo_deadlines = {}
         self.elbow_report = None
         self.pose_axes = set()
+        self.streaming = {}
         self.reported_at = {}
 
     def receive(self, frame, now):
@@ -372,7 +373,8 @@ class Bench:
         key, angle = decoded
         self.feedback[key] = (angle, now)
         motion = self.active.get(key)
-        reached = motion is not None and motion.target_steps is None and motion.reached(angle, now)
+        reached = (key not in self.streaming and motion is not None
+                   and motion.target_steps is None and motion.reached(angle, now))
         if reached or now - self.reported_at.get(key, -math.inf) >= 0.1:
             self.reported_at[key] = now
             self.emit("angle", axis=key, angle=angle)
@@ -390,6 +392,7 @@ class Bench:
                 sleep(0.01)
             else:
                 break
+        self.streaming.pop(key, None)
         self.active.pop(key, None)
         self.servo_deadlines.pop(key, None)
 
@@ -404,11 +407,11 @@ class Bench:
         if self.elbow_report and self.elbow_report[0] in ELBOW_BLOCKED_STATES:
             raise ValueError(f"Elbow reports {self.elbow_report[0]}. Restore its reference before restarting the elbow ESP32.")
 
-    def prepare_move(self, data, now):
+    def prepare_move(self, data, now, *, streaming=False):
         key = data.get("axis")
         if not isinstance(key, str) or key not in self.axes:
             raise ValueError("Axis is not included in this bench session")
-        if key in self.active:
+        if key in self.active and not (streaming and key in self.streaming):
             raise ValueError("Stop the current test before sending another target")
         target, speed = data.get("target"), data.get("speed")
         if type(target) not in (int, float) or type(speed) not in (int, float):
@@ -489,6 +492,22 @@ class Bench:
             self.stop(key)
             self.emit("stopped", axis=key, reason="STOP frame submitted")
             return True
+        if operation == "stream":
+            if key not in AXES or key in self.pose_axes or "target_steps" in data:
+                raise ValueError("Continuous control requires an independent arm joint.")
+            command = self.prepare_move(data, now, streaming=True)
+            angle, stamp = self.feedback[key]
+            if now - stamp >= .35 or abs(data["target"] - angle) > min(5., .5 * data["speed"] + .2):
+                raise ValueError("Continuous target exceeds the fresh feedback window.")
+            deadline, origin, since = self.streaming.get(key, (now + .4, angle, now))
+            if now >= deadline:
+                raise ValueError("Continuous command expired.")
+            if abs(angle - origin) >= .02:
+                origin, since = angle, now
+            self.streaming[key] = (now + .4, origin, since)
+            self.submit_move(command, now)
+            self.emit("stream_ack", axis=key)
+            return True
         if operation == "servo_jog":
             if key not in SERVO_AXES or now - self.heartbeat >= HEARTBEAT_TIMEOUT:
                 raise ValueError("Servo jog is unavailable.")
@@ -506,6 +525,10 @@ class Bench:
         return True
 
     def tick(self, now):
+        for key, (deadline, _, since) in self.streaming.items():
+            if now >= deadline or now - self.feedback[key][1] >= .35 or now - since >= 1.0:
+                self.stop_active()
+                raise RuntimeError("Continuous control expired or stopped progressing. Reconnect and verify the arm.")
         for key, motion in list(self.active.items()):
             angle, stamp = self.feedback[key]
             reason = None
@@ -730,7 +753,7 @@ def run_bench(interface, axes, *, demo=False):
         waiting_after_bus_off = state == "BUS-OFF"
         try:
             emit("ready", version=DEMO_PROTOCOL if demo else SERVO_JOG_PROTOCOL_VERSION,
-                 can_state=state, motion_interlock=True)
+                 can_state=state, motion_interlock=True, streaming=not demo)
             while True:
                 inputs, _, _ = select.select([source, can], [], [], 0.1)
                 if can in inputs:
@@ -768,7 +791,7 @@ def run_bench(interface, axes, *, demo=False):
                         try:
                             command = json.loads(line)
                             operation = command.get("op") if isinstance(command, dict) else None
-                            if operation in {"enable_motion", "move", "pose", "servo_jog", "start_demo"}:
+                            if operation in {"enable_motion", "move", "pose", "servo_jog", "start_demo", "stream"}:
                                 if operation != "enable_motion" and not session.ready:
                                     raise ValueError("Enable motion in AURORA before sending a target.")
                                 current, current_rate, current_modes, _, _ = link_status(interface)
@@ -784,6 +807,10 @@ def run_bench(interface, axes, *, demo=False):
                             elif not bench.command(command, monotonic()):
                                 return
                         except (ValueError, OverflowError) as error:
+                            if isinstance(command, dict) and command.get("op") == "stream":
+                                bench.stop_active()
+                                session.disable()
+                                raise RuntimeError(str(error)) from error
                             if isinstance(command, dict) and command.get("op") in {"move", "pose", "servo_jog"}:
                                 targets = command.get("targets", []) if command["op"] == "pose" else [command]
                                 attempted = [

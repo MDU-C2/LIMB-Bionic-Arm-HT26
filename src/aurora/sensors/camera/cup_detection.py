@@ -130,7 +130,11 @@ def add_cup_tracking(frame, output, observation, detector, cv2, *, mirrored=True
     observation["cup_confidence_threshold"] = detector.threshold
     observation["cup_detections"] = detections
     observation["cup_visible"] = bool(detections)
-    width = frame.shape[1]
+    draw_cups(output, detections, cv2, mirrored=mirrored)
+
+
+def draw_cups(output, detections, cv2, *, mirrored=False):
+    width = output.shape[1]
     for detection in detections:
         x1, y1, x2, y2 = detection["bbox_xyxy"]
         left, right = round(x1), round(x2)

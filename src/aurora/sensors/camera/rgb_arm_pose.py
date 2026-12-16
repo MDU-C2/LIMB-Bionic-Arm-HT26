@@ -34,23 +34,36 @@ class Link:
 def robot_geometry(cv2, image):
     """Find the hanging robot's orange housings, using the palm to locate the wrist."""
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, (4, 165, 65), (22, 255, 255))
-    # Portrait recordings frame the whole arm vertically. Scale the opening
-    # to the image height so thin orange bridges at the elbow are removed.
-    height, width = mask.shape
-    diameter = max(5, round(min(height * .034, width * .048)) | 1)
+    # Keep the original saturated mask for recordings. Front-lit OAK-D
+    # images can wash out the orange, and the elbow bridge varies in width.
+    height, width = hsv.shape[:2]
+    for lower, scale in (((4, 165, 65), .034), ((1, 105, 55), .030),
+                         ((1, 95, 55), .034),
+                         ((1, 95, 55), .038), ((2, 115, 55), .027)):
+        mask = cv2.inRange(hsv, lower, (22, 255, 255))
+        diameter = max(5, round(min(height * scale, width * .048)) | 1)
+        result = _housing_geometry(cv2, mask, diameter)
+        if result is not None:
+            return result
+    return None
+
+
+def _housing_geometry(cv2, mask, diameter):
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (diameter, diameter)))
     count, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
     if count < 4:
         return None
     ranked = sorted(range(1, count), key=lambda index: stats[index, cv2.CC_STAT_AREA], reverse=True)
-    chassis = ranked[0]
-    chassis_y, chassis_x = np.where(labels == chassis)
-    chassis_points = np.column_stack((chassis_x, chassis_y))
+    # A chair or tabletop can be larger than the robot. Match the upper
+    # housing to the elbow end of the forearm instead of assuming largest.
+    def near_elbow(component, elbow, length):
+        x, y, w, h, _ = stats[component]
+        return np.linalg.norm(np.maximum(0, np.abs(elbow - (x + w/2, y + h/2)) - (w/2, h/2))) <= .32 * length
+
     candidates = []
-    for index in ranked[1:9]:
+    for index in ranked[:9]:
         _, _, width, height, area = stats[index]
-        if area < 3 * diameter**2 or max(width, height) < 3 * diameter:
+        if area < 2 * diameter**2 or max(width, height) < 3 * diameter:
             continue
         yy, xx = np.where(labels == index)
         cloud = np.column_stack((xx, yy)) - centers[index]
@@ -60,9 +73,9 @@ def robot_geometry(cv2, image):
         orthogonal = np.array((-axis[1], axis[0]))
         axial = cloud @ axis
         length = float(np.ptp(axial))
-        if length < 1.6 * np.ptp(cloud @ orthogonal):
+        if length < 1.35 * np.ptp(cloud @ orthogonal):
             continue
-        for palm in ranked[1:11]:
+        for palm in ranked[:11]:
             palm_area = stats[palm, cv2.CC_STAT_AREA]
             if palm == index or not 0.09 * area <= palm_area <= 0.55 * area:
                 continue
@@ -71,11 +84,16 @@ def robot_geometry(cv2, image):
             distal = axis * sign
             distance = delta @ distal
             lateral = abs(delta @ orthogonal)
-            if not 0.72 * length < distance < 1.65 * length or lateral > 0.40 * length:
+            if not 0.72 * length < distance < 1.92 * length or lateral > 0.40 * length:
                 continue
             proximal = centers[index] + distal * float((axial * sign).min())
             elbow = proximal - 0.085 * length * distal
-            nearby = chassis_points - elbow
+            chassis = next((k for k in ranked[:8] if k not in (index, palm)
+                            and stats[k, cv2.CC_STAT_AREA] >= area and near_elbow(k, elbow, length)), None)
+            if chassis is None:
+                continue
+            chassis_y, chassis_x = np.where(labels == chassis)
+            nearby = np.column_stack((chassis_x, chassis_y)) - elbow
             if np.linalg.norm(nearby, axis=1).min() > .32 * length:
                 continue
             # Work from the elbow along the outside edge of the merged shoulder/chassis.

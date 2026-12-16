@@ -30,6 +30,33 @@ def synthetic_arm(upper, lower):
 
 
 class CameraTwinTests(unittest.TestCase):
+    def test_robot_fingers_and_cup_share_original_image(self):
+        from aurora.robot.twin_overlay import RobotOverlay
+
+        detector = Mock()
+        detector.detect.return_value = [{"bbox_xyxy": [360, 200, 440, 280], "confidence": .91}]
+        overlay = RobotOverlay(detector)
+        raw = np.full((480, 640, 3), 200, np.uint8)
+        image = raw.copy()
+        matrix = [[400, 0, 320], [0, 400, 240], [0, 0, 1]]
+        depth = np.full((480, 640), 1000, np.uint16)
+        depth[225:256, 385:416] = 900
+        points = np.array([[320, 140], [320, 240], [320, 340], [320, 370]])
+        outline = points[3], [(65, np.array([280, 405]))], points[3], [(60, np.array([260, 360]))]
+        with patch("aurora.robot.twin_overlay.robot_geometry", return_value=([], points)), patch(
+            "aurora.robot.twin_overlay.hand_outline", return_value=outline
+        ):
+            overlay.update(raw, image, depth, matrix)
+        self.assertTrue((raw == 200).all())
+        np.testing.assert_array_equal(image[405, 280], (45, 202, 255))
+        np.testing.assert_array_equal(image[200, 360], (255, 180, 40))
+        np.testing.assert_allclose(overlay.cup, [.18, -.1, -.25], atol=.001)
+        self.assertTrue((overlay.curls > 0).all())
+        with patch("aurora.robot.twin_overlay.robot_geometry", return_value=None):
+            _, obs = overlay.update(raw, raw.copy(), None, None)
+        self.assertEqual(len(obs["cup_detections"]), 1)
+        self.assertIsNone(overlay.cup)
+
     def test_oak_replay_preserves_paired_depth_and_duplicate_frames(self):
         from tempfile import TemporaryDirectory
         from pathlib import Path
@@ -62,11 +89,37 @@ class CameraTwinTests(unittest.TestCase):
             self.assertEqual(replay.read(3, image)[300, 300], 900)
             tracker = VideoTracker(replay)
             points = np.array([[320, 100], [320, 200], [320, 300], [320, 330]], dtype=float)
-            with patch("aurora.robot.video_twin.robot_geometry", return_value=([], points)):
+            with patch("aurora.robot.twin_overlay.robot_geometry", return_value=([], points)):
                 resting = tracker.track(image.copy(), 0)
                 reach = tracker.track(image.copy(), 1)
                 self.assertLess(reach[5], resting[5])
                 np.testing.assert_array_equal(tracker.track(image.copy(), 2), reach)
+
+    def test_twin_modes_keep_raw_feedback_and_expire_invalid_links(self):
+        resting = np.array([[0., 0, -1.], [0, -.25, -1.], [0, -.50, -1.]])
+        jitter = resting.copy()
+        jitter[1, 2] += .005
+        for mode in ("performance", "balanced", "high-accuracy"):
+            tracker = FrontArmPose(mode)
+            tracker.calibrate(resting, REFERENCE)
+            tracker.observe(resting, 1)
+            tracker.observe(jitter, 1.04)
+            self.assertLess(tracker.pose["shoulder_y"], 40)
+            if mode == "performance":
+                self.assertEqual(tracker.pose, tracker.display_pose)
+            else:
+                self.assertGreater(tracker.display_pose["shoulder_y"], tracker.pose["shoulder_y"])
+            tracker.observe(resting * 1.5, 1.6)
+            self.assertFalse(tracker.fresh(1.6))
+            tracker.observe(resting, 2.)
+            self.assertEqual(tracker.pose, tracker.display_pose)
+
+    def test_camera_mode_arguments(self):
+        for mode in ("balanced", "performance", "high-accuracy"):
+            args = arguments_for("arm_twin", {"depth_mode": mode})
+            self.assertEqual(args[args.index("--depth-mode") + 1], mode)
+        with self.assertRaises(ValueError):
+            arguments_for("arm_twin", {"depth_mode": "unknown"})
 
     def test_front_reach_uses_depth_to_lift_the_shoulder_and_bend_the_elbow(self):
         resting = np.array([[0, 0, -1.0], [0, -.25, -1.0], [0, -.50, -1.0]])
@@ -103,6 +156,19 @@ class CameraTwinTests(unittest.TestCase):
         self.assertTrue(tracker.fresh(2.2))
         self.assertIsNone(tracker.observe(moved[:1], 3))
         self.assertFalse(tracker.fresh(3))
+
+    def test_front_lit_arm_with_larger_tan_object(self):
+        image = np.full((480, 640, 3), 150, dtype=np.uint8)
+        cv2.rectangle(image, (10, 260), (200, 425), (90, 150, 195), -1)
+        self.assertIsNone(robot_geometry(cv2, image))
+        orange = (112, 150, 228)
+        cv2.rectangle(image, (240, 125), (394, 185), orange, -1)
+        cv2.line(image, (388, 160), (404, 253), orange, 32)
+        cv2.line(image, (409, 287), (415, 330), orange, 29)
+        self.assertIsNone(robot_geometry(cv2, image))
+        cv2.rectangle(image, (405, 380), (435, 410), orange, -1)
+        _, points = robot_geometry(cv2, image)
+        np.testing.assert_allclose(points, [[388, 165], [406, 267], [418, 380], [420, 395]], atol=14)
 
     def test_can_separate_the_chassis_forearm_and_palm(self):
         image = np.full((877, 571, 3), 70, dtype=np.uint8)

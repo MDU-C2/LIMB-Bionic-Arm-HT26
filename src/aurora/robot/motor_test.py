@@ -24,6 +24,7 @@ from aurora.robot.can_protocol import (
     JOG_STEP_DEG,
     MAX_ABS_TARGET_DEG,
     MAX_TRAVEL_DEG,
+    ONE_SIDED_ARM_AXES,
     MOTOR_AXES,
     ONE_SIDED_ARM_AXES,
     POSE_PROTOCOL_VERSION,
@@ -183,7 +184,11 @@ def main():
     pause_token = None
     reconnect_button = None
     closing = Event()
+    from aurora.robot.target_stream import TargetStream
+
     held_jogs = {}
+    stream = TargetStream()
+    continuous = tk.BooleanVar(value=False)
     control_commands = SimpleQueue()
     enable_ctrl_break_as_interrupt(
         stdin_stop=True, on_stop=closing.set,
@@ -231,6 +236,7 @@ def main():
         failed = []
         for key in keys:
             held_jogs.pop(key, None)
+            stream.forget(key)
             if a.live and key not in a.verified:
                 continue
             requested = True
@@ -502,8 +508,41 @@ def main():
             submit([command])
         update_start_button()
 
+    def smooth_jog(key, direction, now):
+        try:
+            require_motion_session()
+            if step_mode.get() or teaching_axis is not None:
+                raise ValueError("Turn off continuous jog for step mode or teaching.")
+            angle = live_angle(key)
+            limits = arm_limits(key)
+            speed = read_number(fields[key][3].get(), "a jog speed")
+            if key not in taught:
+                raise ValueError("Teach limits before using continuous jog.")
+            reference = calibrated_arm_reference(key)
+            low, high = arm_bounds(key, taught[key], reference, limits["travel"])
+            sign = direction * axis_sign(key)
+            goal = high if sign > 0 else low
+            zero = zero_offsets.get(key, 0)
+            if key in ONE_SIDED_ARM_AXES:
+                boundary = zero + axis_sign(key) * (90 if direction > 0 else 0)
+                goal = min(goal, boundary) if sign > 0 else max(goal, boundary)
+            if (goal - angle) * sign <= .1:
+                raise ValueError("Reached the jog limit.")
+            stream.update(remote, key, now, readings[key], goal, speed, limits, taught[key], reference, zero)
+            active[key] = now + .45
+            status.set("Continuous jog. Release to stop.")
+        except (OSError, ValueError) as exc:
+            held_jogs.pop(key, None)
+            if key in stream.started:
+                stop([key])
+            status.set(str(exc))
+
     def begin_hold(key, direction, trigger):
         if key in active:
+            return
+        if key in AXES and continuous.get():
+            held_jogs[key] = direction, trigger, 0
+            smooth_jog(key, direction, time.monotonic())
             return
         held_jogs[key] = direction, trigger, time.monotonic() + 0.25
         jog(key, direction)
@@ -512,6 +551,8 @@ def main():
         for key, (_, source, _) in list(held_jogs.items()):
             if source == trigger:
                 del held_jogs[key]
+                if key in stream.started:
+                    stop([key])
 
     def mouse_press(event, key, direction):
         if not event.widget.instate(["disabled"]):
@@ -717,6 +758,8 @@ def main():
                         enabled = False
                     else:
                         enabled = True
+                if key in stream.started:
+                    enabled = direction == held_jogs.get(key, (0,))[0]
                 button.state(["!disabled"] if enabled else ["disabled"])
         try:
             checked_commands()
@@ -785,6 +828,9 @@ def main():
         elbow_steps = None
         remote_ready = False
         remote_version = 0
+        stream.supported = False
+        for key in list(stream.started):
+            stream.forget(key)
         readings.clear()
         zero_offsets.clear()
         servo_zero_offsets.clear()
@@ -851,6 +897,7 @@ def main():
             if kind == "ready":
                 remote_ready = True
                 remote_version = event.get("version", 0)
+                stream.supported = event.get("streaming") is True
                 can_state = event.get("can_state", "ERROR-ACTIVE")
                 write(f"Orin connected. CAN {can_state}.")
                 if can_state != "ERROR-ACTIVE":
@@ -878,8 +925,9 @@ def main():
                 status.set(messages[motion_session_state])
                 write(messages[motion_session_state])
             elif kind == "feedback_lost":
-                version = remote_version
+                version, supported = remote_version, stream.supported
                 clear_remote_motion()
+                stream.supported = supported
                 remote_ready = True
                 remote_version = version
                 write(event["message"])
@@ -898,6 +946,8 @@ def main():
                 elbow_state = event["state"]
                 elbow_steps = event.get("steps")
                 if elbow_state in ELBOW_BLOCKED_STATES:
+                    if "elbow" in stream.started:
+                        stop(["elbow"])
                     held_jogs.pop("elbow", None)
                     calibration_reference.pop("elbow", None)
                 if elbow_state != previous_state:
@@ -906,9 +956,12 @@ def main():
                     status.set(message)
             elif kind == "servo_pwm":
                 show_servo_pwm(event["axis"], event["pulse"], event["lower"], event["upper"])
+            elif kind == "stream_ack":
+                stream.pending.pop(event["axis"], None)
             elif kind == "reached":
                 complete(event["axis"], event["angle"])
             elif kind == "stopped":
+                stream.forget(event["axis"])
                 active.pop(event["axis"], None)
                 held_jogs.pop(event["axis"], None)
                 pending_stops.discard(event["axis"])
@@ -1023,11 +1076,13 @@ def main():
                     stop(list(active))
         now = time.monotonic()
         for key, (direction, trigger, next_at) in list(held_jogs.items()):
-            if key not in active and now >= next_at:
+            if key in stream.started:
+                smooth_jog(key, direction, now)
+            elif key not in active and now >= next_at:
                 held_jogs[key] = direction, trigger, now + 0.25
                 jog(key, direction)
         update_start_button()
-        root.after(100, poll)
+        root.after(40 if stream.started else 100, poll)
 
     def toggle_motion():
         if remote is None or not remote_ready:
@@ -1083,7 +1138,7 @@ def main():
     ttk.Entry(options, textvariable=speed_setting, width=5).pack(side="left")
 
     def toggle_calibration():
-        held_jogs.clear()
+        clear_holds()
         if expanded_pwm.get() and a.live and not messagebox.askyesno(
             "Cable calibration",
             "Enable PWM jog across 500–2500 µs? Release cable tension first and find each endpoint in small steps.",
@@ -1095,6 +1150,8 @@ def main():
         update_start_button()
 
     def toggle_step_mode():
+        if step_mode.get():
+            continuous.set(False)
         target_heading.set("Target (arm steps / servo °)" if step_mode.get() else "Target (deg)")
         clear_holds()
         for key in AXES:
@@ -1104,6 +1161,15 @@ def main():
     units = ttk.Frame(root)
     units.grid(row=controls_row + 2, column=0, columnspan=6, sticky="ew", padx=8, pady=4)
     if a.live and remote_mode:
+        def toggle_continuous():
+            if continuous.get() and step_mode.get():
+                step_mode.set(False)
+                toggle_step_mode()
+            else:
+                clear_holds()
+
+        ttk.Checkbutton(units, text="Continuous arm jog (hold to move)", variable=continuous,
+                        command=toggle_continuous).pack(side="left", padx=8)
         ttk.Checkbutton(units, text="Arm targets in steps", variable=step_mode,
                         command=toggle_step_mode).pack(side="left")
         ttk.Label(units, text="Arm jog steps").pack(side="left", padx=(12, 4))
@@ -1285,7 +1351,7 @@ def main():
     root.rowconfigure(controls_row + 7, weight=1)
     log_panel.grid(row=controls_row + 7, column=0, columnspan=6, sticky="nsew", padx=8, pady=8)
     ttk.Label(
-        root, text="Enter sends the current row. Hold to jog. Releasing finishes the current step. Esc stops all."
+        root, text="Enter sends the current row. Precision finishes one step. Continuous jog stops on release. Esc stops all."
     ).grid(row=controls_row + 6, column=0, columnspan=6, pady=(0, 4))
 
     pressed_keys = set()
@@ -1313,14 +1379,16 @@ def main():
     root.bind("<KeyPress>", on_key_press)
     root.bind("<KeyRelease>", on_key_release)
     def clear_holds():
-        if root.focus_displayof() is None:
-            pressed_keys.clear()
-            held_jogs.clear()
+        if stream.started:
+            stop(list(stream.started))
+        pressed_keys.clear()
+        held_jogs.clear()
 
     root.bind("<ButtonRelease-1>", lambda _: end_hold("mouse"))
-    root.bind("<FocusOut>", lambda _: root.after_idle(clear_holds))
+    root.bind("<FocusOut>", lambda _: root.after_idle(
+        lambda: clear_holds() if root.focus_displayof() is None else None))
     def limits_changed(*_):
-        held_jogs.clear()
+        clear_holds()
         update_start_button()
 
     for setting in (travel_setting, speed_setting):

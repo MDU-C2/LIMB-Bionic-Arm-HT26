@@ -2,6 +2,7 @@
 """Show camera-measured motion beside simulator commands and run taught robot moves."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import csv
 import json
@@ -19,12 +20,13 @@ from aurora.robot.mug_transfer import MugTransfer, load_plan
 from aurora.robot.orin_connection import RemoteBench
 from aurora.robot.ssh_password import read_password
 from aurora.robot.taught_limits import load_profile
-from aurora.sensors.camera.cup_detection import CupDetector, add_cup_tracking
+from aurora.robot.twin_overlay import CupMarker, RobotOverlay, show_fingers
+from aurora.sensors.camera.cup_detection import CupDetector
 from aurora.sensors.camera.front_arm_pose import FrontArmPose, depth_landmarks
 from aurora.sensors.camera.hand_tracking import ArmHandTracker
-from aurora.sensors.camera.oak_camera import FRAME_SIZE, PreviewFrames, build_pipeline, configure_depthai_runtime, require_pose_model
+from aurora.sensors.camera.oak_camera import TWIN_MODES, FRAME_SIZE, PreviewFrames, build_pipeline, configure_depthai_runtime, require_pose_model
 from aurora.sensors.camera.oak_tracking import analyze_frame
-from aurora.sensors.camera.rgb_arm_pose import MEASURED_AXES, POSE_AGE, robot_geometry
+from aurora.sensors.camera.rgb_arm_pose import MEASURED_AXES, POSE_AGE
 from aurora.sensors.fusion import interactive_control_targets
 from aurora.simulation.interactive.settings import LEFT_ARM_LIMITS_DEG, LOWERED_POSE_DEG
 
@@ -37,6 +39,10 @@ CAMERA_WINDOW = "AURORA | RGB arm tracking"
 
 def load_mapping(path):
     mapping = json.loads(path.read_text(encoding="utf-8-sig"))
+    return validate_mapping(mapping)
+
+
+def validate_mapping(mapping):
     if not isinstance(mapping, dict) or set(mapping) != set(MOTOR_TO_SIM):
         raise ValueError("Axis map needs leftright, updown, upper, elbow and wrist.")
     for motor, settings in mapping.items():
@@ -105,17 +111,22 @@ class TwinDisplay:
             p.configureDebugVisualizer(p.COV_ENABLE_GUI, 0)
             p.addUserDebugText("SIMULATOR TARGET", (-0.52, 0, 1.02), (0.25, 0.65, 1))
             self.camera_label = -1
+            self.cup = CupMarker(p, p.getBasePositionAndOrientation(self.bodies[1][0])[0])
         except BaseException:
             p.disconnect()
             raise
 
-    def draw(self, commanded, measured, fresh):
+    def draw(self, commanded, measured, fresh, overlay=None):
         from aurora.simulation.interactive.arm_control import set_pose, sync_to_pybullet
 
         for (body, joints), pose in zip(self.bodies, (commanded, measured), strict=True):
             if pose is not None:
                 set_pose(self.arm, pose)
                 sync_to_pybullet(self.arm, body, joints, self.p, use_motors=False)
+        self.cup.update(overlay.cup if overlay else None)
+        if overlay is not None and overlay.curls is not None:
+            body, joints = self.bodies[1]
+            show_fingers(self.p, body, joints, overlay.curls)
         status = "CAMERA ESTIMATE" if fresh else (
             "CAMERA STALE - LAST POSE" if measured else "CAMERA - WAITING FOR CALIBRATION"
         )
@@ -128,11 +139,11 @@ class TwinDisplay:
         if self.p.isConnected():
             self.p.disconnect()
 
-def open_camera(stack, *, stereo):
+def open_camera(stack, *, stereo, mode=None):
     configure_depthai_runtime()
     import depthai as dai
 
-    pipeline, rgb, depth = build_pipeline(dai, use_depth=stereo)
+    pipeline, rgb, depth = build_pipeline(dai, use_depth=stereo, mode=mode)
     pipeline.start()
     stack.callback(pipeline.stop)
     intrinsics = None
@@ -159,7 +170,7 @@ def run(args, password, closing):
         validate_waypoint_mapping(mapping, waypoints)
     robot_view = args.tracking_source == "robot"
     gate = PickupGate(center, radius) if waypoints else None
-    tracker = FrontArmPose()
+    tracker = FrontArmPose(args.depth_mode)
     last_positions = last_frame = None
     camera_pose = camera_stamp = None
     motion = None
@@ -184,7 +195,7 @@ def run(args, password, closing):
                 ))
                 hands = ArmHandTracker(mp, cv2)
                 stack.callback(hands.close)
-            frames, rgb, depth_queue, intrinsics = open_camera(stack, stereo=robot_view)
+            frames, rgb, depth_queue, intrinsics = open_camera(stack, stereo=robot_view, mode=args.depth_mode if robot_view else None)
             cv2.namedWindow(CAMERA_WINDOW)
             stack.callback(cv2.destroyAllWindows)
         cup_detector = None if args.no_camera else CupDetector(cv2, np, threshold=0.35 if gate else 0.25)
@@ -193,6 +204,11 @@ def run(args, password, closing):
             if cup_detector.status != "ready":
                 raise ValueError("The bundled cup detection model is missing.")
 
+        overlay = None
+        reference_frames = []
+        if robot_view and not args.no_camera:
+            pool = None if gate else stack.enter_context(ThreadPoolExecutor(max_workers=1))
+            overlay = RobotOverlay(cup_detector, pool)
         labels = {}
         sliders = {}
         slider_values = {}
@@ -222,6 +238,18 @@ def run(args, password, closing):
             status.set(message)
             print(message, flush=True)
 
+        from aurora.robot.twin_learning import Follow, Preview, edit_map, fit_scale
+        from aurora.robot.can_protocol import from_can_angle
+
+        preview = None if args.live else Preview(body, report, monotonic)
+        follow = None
+        proposed = ({key: dict(row) for key, row in mapping.items()} if mapping else {
+            key: {"sim_zero": reference[axis], "sim_per_robot": ""}
+            for key, axis in MOTOR_TO_SIM.items()
+        })
+        samples = {key: [] for key in observable_motors}
+        stable = {key: [] for key in observable_motors}
+
         def calibrate():
             try:
                 now = monotonic()
@@ -232,6 +260,10 @@ def run(args, password, closing):
                         raise ValueError("Disable motion before calibrating.")
                     motion.check_reference(now)
                 tracker.calibrate(last_positions, reference)
+                for key in samples:
+                    samples[key].clear()
+                    stable[key].clear()
+                    proposed[key] = dict(mapping[key])
                 report("Reference captured.")
             except ValueError as error:
                 report(str(error))
@@ -250,6 +282,9 @@ def run(args, password, closing):
                 report(str(error))
 
         def submit():
+            if follow and (drag.get() or follow.axis):
+                report("Turn off Follow slider before sending a single step.")
+                return
             try:
                 if not tracker.fresh(monotonic()):
                     raise ValueError("Wait for fresh camera measurements.")
@@ -272,6 +307,11 @@ def run(args, password, closing):
 
         def stop():
             try:
+                if follow:
+                    pressed.clear()
+                    follow.axis = None
+                    follow.history.clear()
+                    drag.set(False)
                 motion.stop("Stop requested. Verify at the physical arm.")
             except OSError as error:
                 report(str(error))
@@ -282,6 +322,9 @@ def run(args, password, closing):
         ttk.Label(body, textvariable=status, wraplength=670).grid(row=8, column=0, columnspan=4, sticky="w")
         controls = ttk.Frame(body)
         controls.grid(row=9, column=0, columnspan=4, sticky="w", pady=8)
+        if not args.live:
+            ttk.Button(controls, text="Create / edit axis map…",
+                       command=lambda: edit_map(root, proposed, report)).pack(side="left")
         if args.live:
             ttk.Button(controls, text="Capture reference pose", command=calibrate).pack(side="left", padx=3)
             cleared = tk.BooleanVar()
@@ -309,6 +352,72 @@ def run(args, password, closing):
             root.bind("<Escape>", lambda _event: stop())
             report("Waiting for Orin. Capture the reference pose before enabling.")
 
+        if args.live and not waypoints:
+            follow = Follow(motion, mapping)
+            drag, correct = tk.BooleanVar(), tk.BooleanVar()
+            bar = ttk.Frame(body)
+            bar.grid(row=13, column=0, columnspan=4, sticky="w")
+            note = tk.StringVar(value="Follow moves only the selected joint while dragging. Release to stop.")
+            ttk.Label(body, textvariable=note, wraplength=670).grid(row=14, column=0, columnspan=4, sticky="w")
+
+            pressed = {}
+
+            def release(_event=None):
+                pressed.clear()
+                try:
+                    follow.release()
+                except OSError:
+                    stop()
+
+            def begin(axis):
+                if not drag.get():
+                    return
+                release()
+                if (motion.state != "enabled" or motion.stages is not None
+                        or selected.get() != SIM_TO_MOTOR[axis] or not motion.stream.supported):
+                    report("Select this joint and enable idle motion with the updated Orin kit.")
+                    return "break"
+                pressed[axis] = sliders[axis].get()
+
+            def dragged(axis):
+                if axis in pressed and sliders[axis].get() != pressed[axis]:
+                    follow.axis = axis
+
+            def sample():
+                key = selected.get()
+                rows = stable[key]
+                if (motion.state != "disabled" or len(rows) < 5
+                        or monotonic() - rows[-1][0] > .2 or rows[-1][0] - rows[0][0] < .45
+                        or np.ptp([r[1] for r in rows]) > .1 or np.ptp([r[2] for r in rows]) > .8):
+                    report("Disable motion and hold a steady tracked pose for one second.")
+                    return
+                x, y = np.median(np.asarray(rows)[:, 1:], axis=0)
+                if any(abs(x - old) < .75 for old, _ in samples[key]):
+                    report("Choose a different stationary angle.")
+                    return
+                samples[key].append((x, y))
+                note.set(f"{key} • {len(samples[key])} samples • CAN {x:.2f}° • camera change {y:.2f}°")
+                try:
+                    gain, residual = fit_scale(samples[key], mapping[key]["sim_per_robot"])
+                except ValueError as exc:
+                    proposed[key] = dict(mapping[key])
+                    report(str(exc))
+                    return
+                proposed[key]["sim_per_robot"] = gain
+                report(f"{key} fitted scale {gain:.3f}, RMS error {residual:.2f}°. Save map for the next run.")
+
+            ttk.Checkbutton(bar, text="Follow slider", variable=drag, command=release).pack(side="left")
+            ttk.Checkbutton(bar, text="Camera trim ±0.5°", variable=correct, command=release).pack(side="left")
+            ttk.Button(bar, text="Sample calibration", command=sample).pack(side="left")
+            ttk.Button(bar, text="Review / save map…",
+                       command=lambda: edit_map(root, proposed, report)).pack(side="left")
+            for axis, slider in sliders.items():
+                slider.bind("<ButtonPress-1>", lambda event, a=axis: begin(a))
+                slider.bind("<B1-Motion>", lambda event, a=axis: root.after_idle(dragged, a))
+                slider.bind("<ButtonRelease-1>", release)
+            root.bind("<FocusOut>", lambda event: root.after_idle(
+                lambda: release() if root.focus_displayof() is None else None))
+
         writer = None
         if args.log:
             args.log.parent.mkdir(parents=True, exist_ok=True)
@@ -328,34 +437,28 @@ def run(args, password, closing):
                     height, width = raw.shape[:2]
                     if robot_view:
                         image = raw.copy()
-                        observation = {}
-                        add_cup_tracking(raw, image, observation, cup_detector, cv2, mirrored=False)
-                        layout = robot_geometry(cv2, raw)
+                        depth_mm = depth.depth_mm if depth is not None else None
+                        landmarks, observation = overlay.update(raw, image, depth_mm, intrinsics)
                         last_positions = None
                         progress = "Looking for the orange arm and hand"
-                        if layout is not None:
-                            _, landmarks = layout
-                            last_positions = depth_landmarks(
-                                landmarks, depth.depth_mm if depth is not None else None, (width, height), intrinsics,
-                            )
+                        if landmarks is not None:
+                            last_positions = depth_landmarks(landmarks, depth_mm, (width, height), intrinsics)
                             if not args.live and tracker.reference is None and last_positions is not None:
-                                try:
-                                    tracker.calibrate(last_positions, reference)
-                                except ValueError:
-                                    pass  # Wait for the next matched frame.
+                                # Ignore transient startup depth before choosing the lowered reference.
+                                reference_frames.append(last_positions)
+                                if len(reference_frames) >= 5:
+                                    try:
+                                        tracker.calibrate(np.median(reference_frames, axis=0), reference)
+                                    except ValueError:
+                                        reference_frames.pop(0)
                             tracker.observe(last_positions, last_frame)
-                            pixels = np.rint(landmarks).astype(np.int32)
-                            cv2.polylines(image, [pixels], False, (70, 235, 70), 2)
-                            for point, label in zip(pixels, ("Shoulder", "Elbow", "Wrist", "Hand"), strict=True):
-                                x, y = map(int, point)
-                                cv2.circle(image, (x, y), 5, (70, 235, 70), -1)
-                                cv2.putText(image, label, (max(0, x - 82), max(16, y - 9)),
-                                            cv2.FONT_HERSHEY_SIMPLEX, .48, (70, 235, 70), 1, cv2.LINE_AA)
-                            progress = (
-                                "Robot located. Waiting for matching joint depth." if last_positions is None
-                                else "Robot and depth ready. Capture the reference." if tracker.reference is None
-                                else "Robot landmarks and depth"
-                            )
+                            if tracker.stamp == last_frame:
+                                progress = "Robot landmarks and depth"
+                            elif tracker.reference is None and last_positions is not None and args.live:
+                                progress = "Capture the lowered reference"
+                            else:
+                                progress = "Waiting for valid joint depth"
+                        progress += f" | {overlay.status} | {args.depth_mode}"
                     else:
                         image, progress, _, observation = analyze_frame(
                             raw, None, pose_model, mp, cv2, np, "left",
@@ -376,12 +479,33 @@ def run(args, password, closing):
                         cv2.getWindowProperty(CAMERA_WINDOW, cv2.WND_PROP_VISIBLE) < 1):
                     closing.set()
             now = monotonic()
-            measured, stamp = (tracker.pose, tracker.stamp) if robot_view else (camera_pose, camera_stamp)
+            measured, stamp = (tracker.display_pose, tracker.stamp) if robot_view else (camera_pose, camera_stamp)
             fresh = stamp is not None and 0 <= now - stamp < POSE_AGE
             if motion is not None:
                 if motion.stages is not None and not fresh:
                     motion.stop("Camera measurement became stale. Stop requested.")
                 motion.tick()
+            if preview:
+                preview.update(now, tracker, slider_values)
+            if follow:
+                for key in motion.axes:
+                    axis = MOTOR_TO_SIM[key]
+                    rows = stable[key]
+                    reading, stamp_can = motion.readings.get(key, (None, -float("inf")))
+                    if (not fresh or now - stamp_can > .2 or motion.state != "disabled"
+                            or abs(stamp - stamp_can) > .2):
+                        rows.clear()
+                    elif not rows or rows[-1][0] < stamp:
+                        rows.append((stamp, from_can_angle(key, reading["angle"]), tracker.pose[axis] - reference[axis]))
+                        rows[:] = [row for row in rows if stamp - row[0] <= .9]
+                if follow.axis:
+                    try:
+                        if SIM_TO_MOTOR[follow.axis] != selected.get():
+                            raise ValueError("Selection changed. Stopping slider control.")
+                        follow.update(now, tracker, sliders[follow.axis].get(), correct.get())
+                    except (ValueError, OSError) as exc:
+                        stop()
+                        report(str(exc))
             for axis, scale in sliders.items():
                 target_pose[axis] = float(scale.get())
             if motion is not None and waypoints:
@@ -409,7 +533,10 @@ def run(args, password, closing):
                 )
                 error.set(f"{delta[axis]:+.1f}" if axis in delta else "—")
             measured_pose = {**reference, **measured} if measured else None
-            display.draw(target_pose, measured_pose, fresh)
+            frame_fresh = last_frame is not None and 0 <= now - last_frame < POSE_AGE
+            display.draw(target_pose, measured_pose, fresh, overlay if frame_fresh else None)
+            if preview and preview.grip is not None:
+                show_fingers(p, *display.bodies[0], (preview.grip,) * 3)
             if writer and (last_logged is None or now - last_logged >= 0.1):
                 writer.writerow([round(now - started, 4), round(now - stamp, 4) if stamp is not None else "",
                                  int(fresh), source] + [
@@ -425,6 +552,7 @@ def run(args, password, closing):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--depth-mode", choices=TWIN_MODES, default="balanced")
     parser.add_argument("--video", type=Path)
     parser.add_argument("--tracking-source", choices=("robot", "recording"), default="robot")
     parser.add_argument("--axis-map", type=Path)

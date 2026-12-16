@@ -431,10 +431,8 @@ class NativeWorkflowTests(unittest.TestCase):
                 zero.invoke()
                 target = panel.grid_slaves(row=2, column=2)[0]
                 send = button(panel, "SEND ENTERED TARGETS")
-                units = next(child for child in panel.winfo_children()
-                             if any(isinstance(item, ttk.Checkbutton) and item.cget("text") == "Arm targets in steps"
-                                    for item in child.winfo_children()))
-                next(item for item in units.winfo_children() if isinstance(item, ttk.Checkbutton)).invoke()
+                next(item for child in panel.winfo_children() for item in child.winfo_children()
+                     if isinstance(item, ttk.Checkbutton) and item.cget("text") == "Arm targets in steps").invoke()
                 target.insert(0, "-250")
                 self.assertTrue(send.instate(["disabled"]))
                 target.delete(0, "end")

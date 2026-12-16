@@ -13,7 +13,7 @@ import numpy as np
 
 from aurora.recording.common import enable_ctrl_break_as_interrupt
 from aurora.recording.oak_session import CameraSession
-from aurora.sensors.camera.oak_camera import DEPTH_MATCH_TOLERANCE_NS, FRAME_SIZE
+from aurora.sensors.camera.oak_camera import DEPTH_MATCH_TOLERANCE_NS, FRAME_SIZE, TWIN_MODES
 
 
 def calibration_matrix(values):
@@ -35,16 +35,16 @@ def save_pair(session, frame, depth):
                       device_time_ns=frame.device_time_ns, save_observation=False)
 
 
-def record(output, closing):
+def record(output, closing, mode="balanced"):
     import tkinter as tk
     from tkinter import ttk
     from aurora.robot.arm_twin import open_camera
 
     with ExitStack() as stack:
-        frames, rgb, depth_queue, intrinsics = open_camera(stack, stereo=True)
+        frames, rgb, depth_queue, intrinsics = open_camera(stack, stereo=True, mode=mode)
         session = CameraSession(
             cv2, "robot", "left", depth_enabled=True, directory=output, raw_video=True,
-            metadata={"robot_twin": True, "camera_intrinsics": calibration_matrix(intrinsics).tolist(),
+            metadata={"robot_twin": True, "depth_mode": mode, "camera_intrinsics": calibration_matrix(intrinsics).tolist(),
                       "complete": False},
         )
         root = tk.Tk()
@@ -113,9 +113,13 @@ class StereoReplay:
         return cls(folder, metadata)
 
     def __init__(self, folder, metadata):
+        self.mode = metadata.get("depth_mode", "performance")
+        if self.mode not in TWIN_MODES:
+            raise ValueError("Unsupported recorded OAK-D depth mode.")
         self.folder = folder
         self.intrinsics = calibration_matrix(metadata["camera_intrinsics"])
         self.frames = []
+        self.timestamps = []
         with (folder / "frame_times.jsonl").open(encoding="utf-8") as rgb, (
             folder / "depth_times.jsonl"
         ).open(encoding="utf-8") as depth:
@@ -127,6 +131,7 @@ class StereoReplay:
                         or distance["file"] != f"depth/{index:06d}.png"
                         or color["video_frame_index"] != len(self.frames) or not 1 <= copies <= 25):
                     raise ValueError(f"Invalid OAK-D pair at frame {index}.")
+                self.timestamps.append(color["device_time_ns"] / 1e9)
                 self.frames.extend([index] * copies)
         if not self.frames or len(self.frames) != metadata["video_frame_count"]:
             raise ValueError("OAK-D session is missing frame timestamps.")
@@ -144,11 +149,12 @@ class StereoReplay:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--depth-mode", choices=TWIN_MODES, default="balanced")
     args = parser.parse_args()
     closing = Event()
     enable_ctrl_break_as_interrupt(stdin_stop=True, on_stop=closing.set)
     try:
-        record(args.output, closing)
+        record(args.output, closing, args.depth_mode)
     except (OSError, RuntimeError, ValueError, cv2.error, ImportError) as error:
         print(f"OAK-D recording failed: {error}", flush=True)
         return 1

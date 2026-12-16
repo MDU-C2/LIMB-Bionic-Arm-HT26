@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aurora.paths import RESOURCE_DIRECTORY
+from aurora.sensors.camera.oak_camera import TWIN_MODES
 from aurora.robot.can_protocol import AXES, MOTOR_AXES
 
 
@@ -36,6 +37,7 @@ class Tool:
     script: bool = False
 
 
+TWIN_MODE = Setting("depth_mode", "OAK-D depth mode", "--depth-mode", "balanced", "choice", TWIN_MODES)
 DEMO = str(RESOURCE_DIRECTORY / "examples/simulation/demo")
 SOURCE = Setting("source", "Recording or trial", "--file", kind="recording")
 OUTPUT = Setting("output", "New output folder", "--output", kind="new_directory")
@@ -468,10 +470,18 @@ TOOLS = {
         ("matplotlib",),
         "Save offline EMG, IMU and camera analysis from the selected trial.",
     ),
+    "benchmark_twin": Tool(
+        "Compare OAK-D modes",
+        "aurora.robot.twin_benchmark",
+        requirements=("cv2", "numpy", "depthai", "onnxruntime"),
+        description="Close other camera previews. Keep the arm and camera still for about two minutes. "
+                    "Results appear in Activity. Motor power is unnecessary.",
+        hardware=True,
+    ),
     "record_twin": Tool(
         "Record OAK-D RGB + depth",
         "aurora.robot.oak_twin",
-        (OUTPUT,),
+        (OUTPUT, TWIN_MODE),
         ("cv2", "numpy", "depthai"),
         "Choose a new recording folder. Keep the saved video, depth maps and metadata together.",
         hardware=True,
@@ -481,6 +491,7 @@ TOOLS = {
         "aurora.robot.arm_twin",
         (
             Setting("video", "Robot video or OAK-D video.mp4", "--video", kind="file_optional"),
+            TWIN_MODE,
             Setting("tracking_source", "Tracking source", "--tracking-source", "robot", "choice", ("robot", "recording")),
             Setting("log", "Save comparison CSV (optional)", "--log", kind="save_csv_optional"),
             Setting("no_camera", "Preview without camera", "--no-camera", False, "bool"),

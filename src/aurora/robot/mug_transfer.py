@@ -53,6 +53,9 @@ class MugTransfer:
         self.remote, self.waypoints, self.taught, self.report = remote, waypoints, taught, report
         self.axes = set().union(*(targets.keys() for targets in waypoints.values()))
         self.readings = {}
+        from aurora.robot.target_stream import TargetStream
+
+        self.stream = TargetStream()
         self.connected = False
         self.state = "disabled"
         self.stages = None
@@ -169,6 +172,8 @@ class MugTransfer:
         self.report(f"Waypoint: {stage}")
 
     def stop(self, message):
+        for key in list(self.stream.started):
+            self.stream.forget(key)
         self.stages = None
         self.pending.clear()
         self.feedback_axes = set()
@@ -187,8 +192,11 @@ class MugTransfer:
             if kind == "ready":
                 if event["version"] != SERVO_JOG_PROTOCOL_VERSION:
                     raise ValueError("Update the offline Orin kit to match this Control Center.")
+                self.stream.supported = event.get("streaming") is True
                 self.connected = True
                 self.report("Orin connected. Confirm the reference pose before enabling.")
+            elif kind == "stream_ack":
+                self.stream.pending.pop(axis, None)
             elif kind == "motion_session":
                 self.state = event["state"]
                 if self.state == "enabled":

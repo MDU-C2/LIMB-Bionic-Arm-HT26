@@ -108,6 +108,10 @@ class ProjectTabsMixin:
             camera_actions, text="Record OAK-D RGB + depth",
             command=lambda: self.workflow.show_tool("record_twin"),
         ).pack(side="left", padx=(8, 0))
+        ttk.Button(
+            camera_actions, text="Compare OAK-D modes",
+            command=lambda: self.workflow.show_tool("benchmark_twin"),
+        ).pack(side="left", padx=(8, 0))
         can = self._card(
             tab,
             2,

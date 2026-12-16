@@ -5,7 +5,7 @@ import argparse
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from aurora.paths import RESOURCE_DIRECTORY
 from aurora.recording.common import enable_ctrl_break_as_interrupt
@@ -54,12 +54,13 @@ def bundle_bytes() -> bytes:
     ]
     contents = BytesIO()
     with ZipFile(contents, "w", compression=ZIP_DEFLATED) as archive:
-        archive.writestr("README.txt", README)
+        # Fixed ZIP metadata keeps the SSH helper and exported kit byte-identical.
+        archive.writestr(ZipInfo("README.txt"), README, compress_type=ZIP_DEFLATED)
         for path in files:
             data = path.read_bytes()
             if path.suffix == ".sh":
                 data = data.replace(b"\r\n", b"\n")
-            archive.writestr(path.name, data)
+            archive.writestr(ZipInfo(path.name), data, compress_type=ZIP_DEFLATED)
     return contents.getvalue()
 
 

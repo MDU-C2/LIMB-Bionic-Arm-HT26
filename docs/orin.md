@@ -142,7 +142,12 @@ PWM and calibrated pulse limits. PWM is a commanded output, not measured positio
 3. Optionally click **Set current pose as 0°** with the arm stationary. This
    sets the reference for axes with fresh feedback without moving the arm.
    An ESP32 restart or connection loss returns the panel to the boot reference.
-4. Tap or hold **−** and **+** to jog. Releasing lets the current 1° step finish.
+4. Precision jog finishes the current step on release. For smooth motion, teach
+   limits and confirm the reference, then choose **Continuous arm jog (hold to move)**.
+   Hold a direction button or key, or hold keys for different joints together.
+   Release requests a stop on that joint. Losing focus requests a stop on all held
+   joints. Arm speed must be at least 0.5°/s for continuous jogging. Use precision
+   mode when teaching limits or working in steps. Servo controls remain separate.
    Enter an angle and press **Enter**, or click
    **Send entered targets** to send all filled rows. **Open hand** and
    **Close hand** send the five finger targets without requiring arm angle

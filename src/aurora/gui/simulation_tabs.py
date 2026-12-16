@@ -301,9 +301,12 @@ class SimulationTabsMixin(MotionToolsMixin):
             return
         command = [str(self.simulation_python), "-u", str(INTERACTIVE_SIMULATION_SCRIPT)]
         title = "Interactive task simulator"
-        if demo:
+        if demo == "cup":
+            command = [str(self.simulation_python), "-u", "-m", "aurora.simulation.dmp.v11", "--live", "--once"]
+            title = "V11 cup transfer"
+        elif demo:
             command += ["--demo", demo]
-            title = {"cup": "Cup transfer demo", "gesture": "Wave and grip demo"}[demo]
+            title = "Wave and grip demo"
         else:
             table_arguments = SimulationTabsMixin._table_arguments(self)
             if table_arguments is None:

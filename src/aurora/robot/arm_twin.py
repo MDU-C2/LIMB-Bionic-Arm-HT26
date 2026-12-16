@@ -485,7 +485,13 @@ def run(args, password, closing):
                 if motion.stages is not None and not fresh:
                     motion.stop("Camera measurement became stale. Stop requested.")
                 motion.tick()
+            v11_replay = (preview and preview.rollout and preview.rollout.wrist is not None
+                          and (preview.start is not None or preview.complete))
             if preview:
+                for axis in ("shoulder_y", "elbow_x"):
+                    upper = 90 if v11_replay else LEFT_ARM_LIMITS_DEG[axis].upper
+                    if float(sliders[axis]["to"]) != upper:
+                        sliders[axis].configure(to=upper)
                 preview.update(now, tracker, slider_values)
             if follow:
                 for key in motion.axes:
@@ -535,6 +541,12 @@ def run(args, password, closing):
             measured_pose = {**reference, **measured} if measured else None
             frame_fresh = last_frame is not None and 0 <= now - last_frame < POSE_AGE
             display.draw(target_pose, measured_pose, fresh, overlay if frame_fresh else None)
+            if v11_replay:
+                # The V11 model has extra travel on two joints. Only override the
+                # offline target illustration, never the measured arm or CAN limits.
+                target_body, target_joints = display.bodies[0]
+                for axis in ("shoulder_y", "elbow_x"):
+                    p.resetJointState(target_body, target_joints[axis], target_pose[axis] * pi / 180)
             if preview and preview.grip is not None:
                 show_fingers(p, *display.bodies[0], (preview.grip,) * 3)
             if writer and (last_logged is None or now - last_logged >= 0.1):

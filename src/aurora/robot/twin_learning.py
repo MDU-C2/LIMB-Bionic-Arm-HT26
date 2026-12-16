@@ -13,6 +13,8 @@ from aurora.robot.can_protocol import from_can_angle, to_can_angle, MAX_TRAVEL_D
 from aurora.simulation.interactive.settings import LEFT_ARM_LIMITS_DEG
 
 CUP = REPOSITORY_ROOT / "artifacts/dmp_cup_transfer/playback_diagnostics_dmp_only.npz"
+V11 = REPOSITORY_ROOT / "outputs/v11/cup/preview.npz"
+V11_EXTENDED = {"shoulder_y", "elbow_x"}
 ORDER = ("elbow_x", "shoulder_y", "shoulder_z", "shoulder_x")
 OBSERVED = {"elbow_x": "elbow", "shoulder_y": "updown"}
 
@@ -35,7 +37,21 @@ class Rollout:
     def __init__(self, path):
         from aurora.simulation.dmp.trajectory_io import load_dmp_signals, load_dmp_trajectory
 
-        if path == CUP:
+        self.wrist = None
+        if path == V11:
+            if not path.is_file():
+                raise ValueError("Run Cup transfer (V11) successfully first.")
+            with np.load(path, allow_pickle=False) as data:
+                trace = data["trajectory"]
+            if trace.ndim != 2 or trace.shape[1] != 7 or not np.isfinite(trace).all():
+                raise ValueError("Invalid V11 replay.")
+            self.time = trace[:, 0]
+            angles = np.radians(trace[:, 1:5])
+            self.wrist = trace[:, 5]
+            self.grip = trace[:, 6]
+            if ((self.wrist < 0) | (self.wrist > 140) | (self.grip < 0) | (self.grip > 1.5)).any():
+                raise ValueError("Invalid V11 wrist or finger target.")
+        elif path == CUP:
             with np.load(path, allow_pickle=False) as data:
                 self.time = data["time_s"]
                 angles = data["commanded_actuator_rad"]
@@ -52,16 +68,21 @@ class Rollout:
         self.clipped = []
         for i, axis in enumerate(ORDER):
             limit = LEFT_ARM_LIMITS_DEG[axis]
-            bounded = np.clip(self.q[:, i], limit.lower, limit.upper)
+            bounded = np.clip(self.q[:, i], limit.lower, self.upper(axis))
             if np.max(abs(bounded - self.q[:, i])) > .001:
                 self.clipped.append(axis)
             self.q[:, i] = bounded
         self.bias = np.zeros_like(self.q)
         self.samples = []
 
+    def upper(self, axis):
+        return 90 if self.wrist is not None and axis in V11_EXTENDED else LEFT_ARM_LIMITS_DEG[axis].upper
+
     def sample(self, elapsed):
         pose = {axis: float(np.interp(elapsed, self.time, self.q[:, i] + self.bias[:, i]))
                 for i, axis in enumerate(ORDER)}
+        if self.wrist is not None:
+            pose["wrist_rotation"] = float(np.interp(elapsed, self.time, self.wrist))
         grip = None if self.grip is None else float(np.interp(elapsed, self.time, self.grip))
         return pose, grip
 
@@ -80,7 +101,7 @@ class Rollout:
                 raise ValueError("Mismatch over 5°. Check timing and reference before learning.")
             limit = LEFT_ARM_LIMITS_DEG[ORDER[i]]
             bias = np.clip(self.bias[:, i] + .2 * error, -1, 1)
-            candidate[:, i] = np.clip(self.q[:, i] + bias, limit.lower, limit.upper) - self.q[:, i]
+            candidate[:, i] = np.clip(self.q[:, i] + bias, limit.lower, self.upper(ORDER[i])) - self.q[:, i]
         self.bias = candidate
         self.samples.clear()
 
@@ -181,7 +202,8 @@ class Preview:
         self.complete = False
         bar = ttk.Frame(parent)
         bar.grid(row=13, column=0, columnspan=4, sticky="w")
-        for text, action in (("Cup DMP", lambda: self.load(CUP)), ("Load DMP folder…", self.choose),
+        for text, action in (("V11 replay", lambda: self.load(V11)), ("Arm DMP", lambda: self.load(CUP)),
+                             ("Load DMP folder…", self.choose),
                              ("Replay", self.play), ("Stop preview", self.stop),
                              ("Learn from replay", self.learn), ("Reset learning", self.reset)):
             ttk.Button(bar, text=text, command=action).pack(side="left", padx=2)

@@ -35,6 +35,7 @@ COOPERATIVE_MODULES = frozenset(
         "aurora.robot.orin_bundle",
         "aurora.robot.orin_connection",
         "aurora.simulation.dmp.experiment",
+        "aurora.simulation.dmp.v11",
         "aurora.gui.sensor_learning",
         "aurora.recording.emg_processing",
         "aurora.recording.capture_movement",
@@ -250,6 +251,7 @@ class WorkflowTools:
         ).grid(row=1, column=0, sticky="w", pady=6)
         for row, key in enumerate(
             (
+                "v11_play",
                 "dmp_experiment",
                 "dmp_comparison",
                 "dmp_synthetic",
@@ -1017,7 +1019,7 @@ class WorkflowTools:
             "recording"
             if key in {"movement_capture", "record_twin"}
             else "simulation"
-            if (tool.hardware and not maintenance) or key in {"joints", "dmp_play", "mimic_sim", "pose_play"}
+            if (tool.hardware and not maintenance) or key in {"joints", "dmp_play", "v11_play", "mimic_sim", "pose_play"}
             else "training"
             if key in {"emg_train", "movement_train"}
             else "analysis"
@@ -1056,7 +1058,7 @@ class WorkflowTools:
                 self.can_maintenance_pending = False
             if started:
                 output = values.get("output") or values.get("save")
-                if output or key not in {"dmp_comparison", "dmp_play"}:
+                if output or key not in {"dmp_comparison", "dmp_play", "v11_play"}:
                     self.last_output.set(str(output) if output else "")
                 self.action_status.set(
                     tool.title

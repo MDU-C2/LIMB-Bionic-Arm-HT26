@@ -62,7 +62,7 @@ class SceneMixin:
         print(f"URDF path: {urdf_path}")
 
         try:
-            physics_client = p.connect(p.GUI)
+            physics_client = p.connect(p.DIRECT if getattr(self.args, "headless", False) else p.GUI)
         except p.error as error:
             raise SystemExit(f"Could not start PyBullet: {error}") from error
 

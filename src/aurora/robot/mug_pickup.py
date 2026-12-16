@@ -91,7 +91,25 @@ def frame_reader(args, cv2, stack):
     return read
 
 
-def draw_preview(cv2, image, detections, gate, controls, message):
+def table_targets(corners, bbox, destination):
+    """Estimate the cup footprint and drop mark in normalized tabletop coordinates."""
+    import cv2
+    import numpy as np
+
+    source = np.asarray(corners, np.float32)
+    if (source.shape != (4, 2) or not cv2.isContourConvex(source)
+            or cv2.contourArea(source, oriented=True) < 1500):
+        raise ValueError("Invalid corners. Press C and click clockwise from the top left.")
+    mapping = cv2.getPerspectiveTransform(source, np.float32([[0, 1], [1, 1], [1, 0], [0, 0]]))
+    x1, _, x2, y2 = bbox
+    points = np.float32([[[(x1 + x2) / 2, y2], destination]])
+    uv = cv2.perspectiveTransform(points, mapping).reshape(-1)
+    if not np.isfinite(uv).all() or np.any(uv <= 0) or np.any(uv >= 1):
+        raise ValueError("Cup or destination outside the marked tabletop. Press C to retry.")
+    return uv.tolist()
+
+
+def draw_preview(cv2, image, detections, gate, controls, message, marks=()):
     frame = image.copy()
     height, width = frame.shape[:2]
     ready = gate.ready(monotonic())
@@ -110,6 +128,12 @@ def draw_preview(cv2, image, detections, gate, controls, message):
     for row, (line, ink) in enumerate(((status, colour), (controls, (240, 240, 240)),
                                        (message, (240, 240, 240))), start=1):
         cv2.putText(frame, line, (9, row * 22), cv2.FONT_HERSHEY_SIMPLEX, 0.48, ink, 1, cv2.LINE_AA)
+    for i, point in enumerate(marks):
+        cv2.circle(frame, point, 5, (245, 180, 50), -1)
+        if 0 < i < 4:
+            cv2.line(frame, marks[i - 1], point, (245, 180, 50), 2)
+        if i == 3:
+            cv2.line(frame, point, marks[0], (245, 180, 50), 2)
     cv2.imshow(WINDOW, frame)
 
 
@@ -125,6 +149,9 @@ def run(args, password, closing):
     detections = []
     simulation = None
     transfer = None
+    marks = []
+    prompts = ("top left", "top right", "bottom right", "bottom left", "drop circle 3")
+    mapping = False
 
     def report(line):
         nonlocal message
@@ -134,7 +161,11 @@ def run(args, password, closing):
     def mark(event, x, y, _flags, _param):
         height, width = image.shape[:2]
         if event == cv2.EVENT_LBUTTONDOWN and 0 <= x < width and 0 <= y < height:
-            gate.mark(x / width, y / height)
+            if mapping and len(marks) < 5:
+                marks.append((x, y))
+                report("Click " + prompts[len(marks)] if len(marks) < 5 else "Click the mug centre, then press S.")
+            else:
+                gate.mark(x / width, y / height)
 
     def stop_simulation():
         if simulation is not None and simulation.poll() is None:
@@ -193,13 +224,13 @@ def run(args, password, closing):
                 transfer.tick()
                 controls = "E: Confirm reference and enable | R: Start | X: Stop | Esc: Close"
             else:
-                controls = "Click pickup point | S: Run in simulator | Esc: Close"
+                controls = "Click mug | C: Map table | S: Run V11 | Esc: Close"
                 if simulation is not None and simulation.poll() is not None:
                     report("Simulator closed." if simulation.returncode == 0 else
                            "Simulator failed. See Activity for details.")
                     simulation.stdin.close()
                     simulation = None
-            draw_preview(cv2, image, detections, gate, controls, message)
+            draw_preview(cv2, image, detections, gate, controls, message, marks)
             key = cv2.waitKey(15) & 0xFF
             if key in (27, ord("q")) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 return
@@ -222,14 +253,32 @@ def run(args, password, closing):
                         if transfer.stages is not None:
                             raise
                         report(str(error))
+            if key == ord("c") and transfer is None and simulation is None:
+                marks.clear()
+                mapping = True
+                gate = PickupGate()
+                report("Click tabletop corners clockwise. Start at top left.")
             if key == ord("s") and transfer is None and simulation is None:
                 if gate.ready(monotonic()):
+                    options = []
+                    for dim in ("width", "depth", "height", "gap"):
+                        options.extend(["--" + dim, str(getattr(args, dim))])
+                    if mapping:
+                        if len(marks) != 5:
+                            report("Finish marking the table first.")
+                            continue
+                        try:
+                            targets = table_targets(marks[:4], detections[0]["bbox_xyxy"], marks[4])
+                        except ValueError as exc:
+                            report(str(exc))
+                            continue
+                        options.extend(["--markers", *map(str, targets)])
                     environment = dict(os.environ)
                     paths = [str(PACKAGE_DIRECTORY.parent), environment.get("PYTHONPATH")]
                     environment["PYTHONPATH"] = os.pathsep.join(path for path in paths if path)
                     environment["AURORA_GUI_CONTROL"] = "1"
                     simulation = subprocess.Popen(
-                        [args.simulation_python, "-u", "-m", "aurora.simulation.interactive", "--demo", "cup"],
+                        [args.simulation_python, "-u", "-m", "aurora.simulation.dmp.v11", "--live", "--once", *options],
                         stdin=subprocess.PIPE,
                         text=True,
                         env=environment,
@@ -244,6 +293,10 @@ def main(argv=None):
     parser.add_argument("--camera", choices=("oak", "webcam"), default="oak")
     parser.add_argument("--device-index", type=int, default=0)
     parser.add_argument("--video", type=Path)
+    parser.add_argument("--width", type=float, default=66)
+    parser.add_argument("--depth", type=float, default=56)
+    parser.add_argument("--height", type=float, default=42.5)
+    parser.add_argument("--gap", type=float, default=28)
     parser.add_argument("--simulation-python", default=sys.executable)
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--live", action="store_true")

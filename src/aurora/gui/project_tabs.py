@@ -70,13 +70,13 @@ class ProjectTabsMixin:
             demos,
             0,
             "Simulator demos",
-            "Runs offline in the simulator. Press R to replay or B to take over with the keyboard.",
+            "V11 moves the cup from 2 to 3 and returns the arm to rest. Space pauses, R restarts and Q exits. Simulation only.",
         )
         demo_actions = ttk.Frame(demo, style="Card.TFrame")
         demo_actions.grid(row=2, column=0, sticky="w")
         self.robot_demo_buttons = (
             ttk.Button(
-                demo_actions, text="Cup transfer", style="Accent.TButton",
+                demo_actions, text="Cup transfer (V11)", style="Accent.TButton",
                 command=lambda: self.start_interactive_simulation(demo="cup"),
             ),
             ttk.Button(

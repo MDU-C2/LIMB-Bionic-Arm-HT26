@@ -12,8 +12,11 @@ import pybullet as p
 from scipy.interpolate import CubicSpline
 from scipy.optimize import least_squares
 
+from aurora.paths import RESOURCE_DIRECTORY
 from aurora.simulation.interactive.arm_control import build_joint_index_map
 from aurora.simulation.interactive.scene import SceneMixin
+from aurora.simulation.interactive.settings import TABLE_CENTER_XY, TABLE_TOP_HEIGHT_M, TARGET_HEIGHT_M
+from aurora.simulation.dmp.lab_scene import CAMERA, build_lab
 from aurora.simulation.model.joint_limits import finger_joint_angles_rad
 from aurora.simulation.model.robot_model import (
     JOINT_MAPPING,
@@ -22,7 +25,7 @@ from aurora.simulation.model.robot_model import (
     link_name_index,
 )
 
-ROOT = Path("artifacts/dmp_natural_motion_v11")
+ROOT = RESOURCE_DIRECTORY / "artifacts/dmp_natural_motion_v11"
 ARM_BASE_YAW_DEG = -35.0
 # Model shoulder 90 degrees corresponds to anatomical zero (upper arm down).
 DOWN = np.array([0.0, 90.0, 35.0, 0.0, 90.0])
@@ -32,7 +35,7 @@ ARM_BASE_POSITION_M = (-0.36, 0.04, 0.81)
 
 def load_sim(client, position, orientation):
     import xml.etree.ElementTree as ET
-    from tempfile import NamedTemporaryFile
+    from tempfile import TemporaryDirectory
 
     source = Path(__file__).resolve().parents[1] / "model" / "arm" / "left_arm.urdf"
     root = ET.parse(source)
@@ -40,28 +43,29 @@ def load_sim(client, position, orientation):
         root.find(f"./joint[@name='{name}']/limit").set("upper", str(math.pi / 2))
     for mesh in root.iter("mesh"):
         mesh.set("filename", str(source.parent.parent / mesh.get("filename")))
-    with NamedTemporaryFile(suffix=".urdf") as temp:
+    with TemporaryDirectory() as folder:
+        temp = Path(folder) / "v11.urdf"
         root.write(temp, encoding="utf-8")
-        temp.flush()
-        return client.loadURDF(temp.name, position, orientation, useFixedBase=True)
+        return client.loadURDF(str(temp), position, orientation, useFixedBase=True)
 
 
 class Workbench(SceneMixin):
     def initialize_table(self):
-        # Extend the worktop towards the arm without moving either task marker.
-        self.args.table_width_cm = 66
-        self.args.table_depth_cm = 56
         super().initialize_table()
-        self.args.table_width_cm = self.args.table_depth_cm = 60
-        offset = np.array([-0.09, 0.02, 0])
+        offset = np.array([-.09, self.args.front_y + self.args.table_depth_cm / 200 - TABLE_CENTER_XY[1],
+                           self.args.height - TABLE_TOP_HEIGHT_M])
         p.resetBasePositionAndOrientation(self.table_body, offset, [0, 0, 0, 1])
         self.table_bounds = tuple(tuple(np.array(pt) + offset) for pt in self.table_bounds)
 
 
-def initialize(live=False):
+def initialize(live=False, table=(66, 56, 42.5, 28), markers=None):
     global s, r, c, j, ids, sign, h, A, B
     s = Workbench()
-    s.args = SimpleNamespace(mode="v11", headless=not live, table_width_cm=60, table_depth_cm=60)
+    width, depth, height, gap = table
+    if not (45 <= width <= 100 and 35 <= depth <= 100 and 25 <= height <= 65 and 14 <= gap <= 60):
+        raise ValueError("Check V11 table dimensions in cm.")
+    s.args = SimpleNamespace(mode="v11", headless=not live, table_width_cm=width, table_depth_cm=depth,
+                             height=height / 100, front_y=ARM_BASE_POSITION_M[1] + gap / 100)
     s.initialize_scene()
     if live:
         p.configureDebugVisualizer(p.COV_ENABLE_RENDERING, 0)
@@ -73,9 +77,21 @@ def initialize(live=False):
     ids = [joint_index(r, n) for _, n, _ in JOINT_MAPPING] + [j["wrist_rotation"]]
     sign = np.array([1, 1, -1, 1, 1])
     h = link_name_index(r, p)[LEFT_HAND_LINK]
-    A = np.array(s.target_start_position)
-    B = np.array(s.target_destination_position)
-    A[2] = B[2] = 0.475
+    lo, hi = np.array(s.table_bounds)[:, :2]
+    # Normalized image coordinates after rectifying the four table corners.
+    if markers is None:
+        xy = np.array([[-.20, .60], [.04, .48]])
+    else:
+        xy = hi - np.asarray(markers, dtype=float).reshape(2, 2) * (hi - lo)
+    if not np.isfinite(xy).all() or np.any(xy < lo + .05) or np.any(xy > hi - .05):
+        raise ValueError("Both cup marks must be at least 5 cm inside the tabletop.")
+    if np.linalg.norm(xy[0] - xy[1]) < .10:
+        raise ValueError("Place the two marks at least 10 cm apart.")
+    A, B = np.column_stack([xy, np.full(2, s.args.height + TARGET_HEIGHT_M / 2)])
+    s.target_start_position, s.target_destination_position = A, B
+    p.resetBasePositionAndOrientation(c, A + [0, 0, .002], s.target_start_orientation)
+    p.changeVisualShape(r, j["shoulder_x"], rgbaColor=(1, .32, .055, 1))
+    s.supports = build_lab(s, ARM_BASE_POSITION_M)
 
 
 def pose(q):
@@ -213,7 +229,9 @@ def simulate(
     fingers(curl)
     last = home
     trace = []
+    s.preview = []
     s.edge_contacts = 0
+    s.bench_contacts = 0
     live = not s.args.headless
     if live:
         p.configureDebugVisualizer(p.COV_ENABLE_RENDERING, 1)
@@ -221,6 +239,8 @@ def simulate(
     deadline = time.monotonic()
     start = np.array(p.getLinkState(r, h, computeForwardKinematics=True)[4])
     for name, goal, g, duration in plan + [("settle", plan[-1][1], plan[-1][2], 1.0)]:
+        if live:
+            print(f"V11  {name.upper()}  {duration:.1f} s", flush=True)
         for u in np.linspace(0, 1, round(duration * 240)):
             w = (
                 float(u)
@@ -230,7 +250,8 @@ def simulate(
                 else u**3 * (10 - 15 * u + 6 * u * u)
             )
             v = last + w * (goal - last)
-            f = finger_joint_angles_rad(curl + w * (g - curl))
+            closure = curl + w * (g - curl)
+            f = finger_joint_angles_rad(closure)
             p.setJointMotorControlArray(
                 r,
                 ids + [j[n] for n in f],
@@ -257,6 +278,7 @@ def simulate(
             p.stepSimulation()
             if name in {"swing", "fold", "bend", "align", "clear", "lower", "ready", "rest"}:
                 s.edge_contacts += int(bool(p.getContactPoints(r, s.table_body)))
+            s.bench_contacts += int(any(contact[2] in s.supports for contact in p.getContactPoints(r)))
             a, b = p.getBasePositionAndOrientation(c)
             tilt = np.degrees(np.arccos(np.clip(p.getMatrixFromQuaternion(b)[8], -1, 1)))
             contacts = {x[3] for x in p.getContactPoints(r, c) if x[9] > 0.01}
@@ -266,6 +288,8 @@ def simulate(
             )
             wrist = np.array(p.getLinkState(r, h, computeForwardKinematics=True)[4])
             actual = np.degrees([x[0] for x in p.getJointStates(r, ids)]) * sign
+            if len(trace) % 4 == 0:
+                s.preview.append([len(trace) / 240, *actual, np.clip(closure, 0, 1.5)])
             trace.append(
                 [
                     name,
@@ -292,9 +316,10 @@ def summarize(trace):
     move = rows[phases == "move"]
     settled = rows[phases == "settle"]
     result = dict(
+        bench_contacts=s.bench_contacts,
         preparation_table_contacts=s.edge_contacts,
         duration_s=len(rows) / 240,
-        min_carry_height_cm=float(100 * (move[:, 2].min() - 0.475)),
+        min_carry_height_cm=float(100 * (move[:, 2].min() - A[2])),
         opposing_contact_fraction=float(move[:, 4].mean()),
         table_contact_during_carry=bool(move[:, 6].any()),
         final_error_cm=float(100 * np.linalg.norm(settled[-1, :2] - B[:2])),
@@ -305,7 +330,8 @@ def summarize(trace):
         joint_max=rows[:, 8:].max(0).tolist(),
     )
     result["passed"] = bool(
-        result["preparation_table_contacts"] == 0
+        result["bench_contacts"] == 0
+        and result["preparation_table_contacts"] == 0
         and result["min_carry_height_cm"] > 4
         and result["opposing_contact_fraction"] > 0.98
         and not result["table_contact_during_carry"]
@@ -322,7 +348,7 @@ def summarize(trace):
 def render(writer, name):
     import cv2
 
-    view = p.computeViewMatrixFromYawPitchRoll([-0.21, 0.34, 0.425], 1.46, 48, -14, 0, 2)
+    view = p.computeViewMatrixFromYawPitchRoll(CAMERA[3], *CAMERA[:3], 0, 2)
     proj = p.computeProjectionMatrixFOV(40, 1.6, 0.02, 6)
     rgba = p.getCameraImage(800, 500, view, proj, renderer=p.ER_TINY_RENDERER)[2]
     frame = cv2.cvtColor(np.asarray(rgba), cv2.COLOR_RGBA2BGR)
@@ -366,26 +392,48 @@ def render(writer, name):
     writer.write(frame)
 
 
+def save_result(out, result, direct):
+    (out / "result.json").write_text(json.dumps(result, indent=2))
+    if result["passed"] and not direct:
+        np.savez_compressed(out / "preview.npz", trajectory=np.asarray(s.preview))
+        print("V11 transfer passed. Replay available in Camera arm twin.", flush=True)
+
+
 def main():
+    from aurora.recording.common import enable_ctrl_break_as_interrupt
+
+    enable_ctrl_break_as_interrupt(stdin_stop=True)
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--video", action="store_true")
     mode.add_argument("--live", action="store_true")
+    parser.add_argument("--once", action="store_true", help="Close after one live cycle")
     parser.add_argument("--direct", action="store_true")
+    parser.add_argument("--markers", type=float, nargs=4)
+    parser.add_argument("--width", type=float, default=66)
+    parser.add_argument("--depth", type=float, default=56)
+    parser.add_argument("--height", type=float, default=42.5)
+    parser.add_argument("--gap", type=float, default=28)
     args = parser.parse_args()
-    out = ROOT / ("direct" if args.direct else "cup")
-    out.mkdir(exist_ok=True)
-    initialize(args.live)
+    from aurora.paths import REPOSITORY_ROOT
+
+    out = REPOSITORY_ROOT / "outputs/v11" / ("direct" if args.direct else "cup")
+    out.mkdir(parents=True, exist_ok=True)
     writer = None
     try:
+        initialize(args.live, (args.width, args.depth, args.height, args.gap), args.markers)
         if args.live:
-            p.resetDebugVisualizerCamera(1.46, 48, -14, [-0.21, 0.34, 0.425])
+            p.resetDebugVisualizerCamera(*CAMERA)
             state = p.saveState()
             while p.isConnected():
                 s.paused = False
                 trace = simulate(direct=args.direct)
                 if trace:
-                    print(summarize(trace), flush=True)
+                    result = summarize(trace)
+                    print(json.dumps(result), flush=True)
+                    save_result(out, result, args.direct)
+                    if args.once or not result["passed"]:
+                        return 0 if result["passed"] else 1
                     time.sleep(1)
                 if p.isConnected():
                     p.configureDebugVisualizer(p.COV_ENABLE_RENDERING, 0)
@@ -424,7 +472,7 @@ def main():
                 ]
             )
             log.writerows(trace)
-        (out / "result.json").write_text(json.dumps(result, indent=2))
+        save_result(out, result, args.direct)
         print(result)
         return 0 if result["passed"] else 1
     except KeyboardInterrupt:

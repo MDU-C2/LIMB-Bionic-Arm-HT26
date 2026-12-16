@@ -83,7 +83,9 @@ Capture the reference once, then use **Sample calibration** with motion disabled
 
 ## DMP preview and future work
 
-With physical connection off, use **Cup DMP** in the twin to replay Christian's saved four-joint cup trajectory from **Chrsitian-DMP**, commit **262c01cf**. This replay contains arm commands only. For a fitted trial use **Tools → DMP / manual joints → Learn and compare DMP**, then **Load DMP folder** in the twin. Saved grip channels animate the target hand. The preview reports any joints limited by the simulator.
+Run **Robot → Show demos → Simulator demos → Cup transfer (V11)** once. After a successful transfer, open **Camera arm twin** with physical control off and choose **V11 replay**. Select **Preview without camera** to watch offline. The target arm replays simulated joint states, wrist rotation and commanded finger curl from the most recent successful run. The camera side shows observations when available. The physics scene and simulated cup are in the original demo. V11 extends the simulator elbow and shoulder lift to 90° for the down pose. Hardware limits are unchanged.
+
+Use **Arm DMP** in the twin to replay Christian's saved four-joint cup trajectory from **Chrsitian-DMP**, commit **262c01cf**. This replay contains arm commands only. For a fitted trial use **Tools → DMP / manual joints → Learn and compare DMP**, then **Load DMP folder** in the twin. Saved grip channels animate the target hand. The preview reports any joints limited by the simulator.
 
 With live robot tracking, **Learn from replay** compares a completed synchronised demonstration with the original DMP. It updates only the preview, using 20% of the shoulder lift and elbow residuals and limiting cumulative adjustment to ±1°. It rejects missing coverage and errors above 5°. Synchronisation is manual. **Replay** uses the adjustment, **Reset learning** clears it and closing the twin discards it. No-camera mode supports playback only.
 

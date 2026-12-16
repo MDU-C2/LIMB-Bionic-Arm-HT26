@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from aurora.gui.tool_catalog import arguments_for
-from aurora.robot.mug_pickup import PickupGate
+from aurora.robot.mug_pickup import PickupGate, table_targets
 from aurora.robot.mug_transfer import MugTransfer, STAGES, load_plan
 
 
@@ -23,6 +23,22 @@ def waypoints():
 
 
 class PickupGateTests(unittest.TestCase):
+    def test_table_coordinates_from_front_camera(self):
+        corners = [(0, 0), (660, 0), (660, 560), (0, 560)]
+        bbox = (400, 160, 480, 280)
+        marks = table_targets(corners, bbox, (200, 160))
+        for value, expected in zip(marks, [440 / 660, .5, 200 / 660, 400 / 560], strict=True):
+            self.assertAlmostEqual(value, expected, places=6)
+        with self.assertRaises(ValueError):
+            table_targets(corners[::-1], bbox, (200, 160))
+        with self.assertRaises(ValueError):
+            table_targets(corners, bbox, (-50, 160))
+
+    def test_table_settings_are_simulation_only(self):
+        self.assertIn("--gap", arguments_for("v11_play", {"gap": "30"}))
+        with self.assertRaises(ValueError):
+            arguments_for("v11_play", {"width": -1})
+
     def test_requires_fresh_unique_detection_in_the_marked_area(self):
         gate = PickupGate((0.5, 0.5))
         for stamp in (1, 1, 1, 1):

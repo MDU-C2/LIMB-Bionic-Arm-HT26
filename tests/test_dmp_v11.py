@@ -27,3 +27,20 @@ class V11Tests(unittest.TestCase):
         np.testing.assert_allclose(ready[-1][9:], v11.HOME, atol=0.02)
         np.testing.assert_allclose(trace[-1][9:], v11.DOWN, atol=0.02)
         self.assertEqual(v11.s.edge_contacts, 0)
+        self.assertEqual(v11.s.bench_contacts, 0)
+
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from aurora.robot import twin_learning
+
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            v11.save_result(out, v11.summarize(trace), False)
+            with patch.object(twin_learning, "V11", out / "preview.npz"):
+                playback = twin_learning.Rollout(twin_learning.V11)
+            self.assertFalse(playback.clipped)
+            self.assertGreater(np.ptp(playback.wrist), 10)
+            self.assertGreater(playback.grip.max(), 1)
+            self.assertAlmostEqual(playback.sample(0)[0]["shoulder_y"], 90, places=3)
+            self.assertAlmostEqual(playback.sample(100)[1], 0, places=3)

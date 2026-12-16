@@ -1,10 +1,18 @@
 # Camera mug pickup
 
+## Run the simulated transfer
+
+Choose **Robot → Show demos → Simulator demos → Cup transfer (V11)**. Christian’s V11 model supplies timing profiles. Inverse kinematics sets the reach and finger contact carries the cup. The arm starts down, moves the cup from the right circle (2) to the left (3), releases it and lowers again. Allow about 72 seconds. Space pauses, R restarts and Q exits. Activity reports the phases and checks. The last result is in `outputs/v11/cup/result.json`. See [twin replay](arm-twin.md#dmp-preview-and-future-work).
+
+The two tables and orange torso approximate the photographed rig. The torso is visual only. The default white tabletop is 66 by 56 cm with its rear edge 28 cm ahead of the shoulder. The shoulder sits 81 cm above model zero and the tabletop at 42.5 cm, a 38.5 cm drop. The default cup is a 100 g cylinder, 8 cm wide and 10 cm high. These values are simulation assumptions. Adjust the table in **Tools → DMP / manual joints → Run V11 DMP cup transfer** or the camera form. The advanced window repeats until Q. The direct demonstration is a separate baseline that can miss the cup.
+
+## Camera preview
+
 Open **Robot → Show demos → Camera demos → Camera mug pickup**. Choose **oak** for the front-facing OAK-D or **webcam** for a USB camera. You can also pick a recording in **Recorded video**. Leave **Run on the physical robot** unchecked. All inference runs on the PC with the bundled ONNX cup model.
 
 1. Fix the camera in place. Put an empty mug on the pickup spot with good light and a clear view of its outline.
 2. Click the center of the mug in the preview to mark the spot. Move the mug away and back to verify the gate. The circle turns green after four fresh detections of one mug in the zone.
-3. Press **S** to run the existing cup-transfer simulator. Press **Esc** to close the camera window.
+3. Press **S** for the fixed V11 transfer. To use camera positions instead, press **C**, click the four white tabletop corners clockwise from the top left, click circle 3, then click the mug centre. Wait for green and press **S**. The simulator estimates pickup from the bottom centre of the detection box and maps both points to the tabletop. Keep its corners visible. A tilted cup, occlusion or incorrect dimensions can shift the estimate. Press **C** to start over. Press **Esc** to close the camera window.
 
 The mark confirms a mug is at one repeatable location. Camera pixels do not generate robot joint angles. HT25 used OAK-D spatial detection and an AprilTag to obtain world coordinates. Its camera-driven DMP demo used human-pose progress. See [HT25 vision](https://github.com/MDU-C2/LIMB-HT25/blob/main/src/vision/README.md) and [HT25 camera DMP](https://github.com/MDU-C2/LIMB-HT25/blob/main/src/dmp_actuate_sequence_with_camera.py).
 

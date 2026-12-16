@@ -37,6 +37,12 @@ class Tool:
     script: bool = False
 
 
+V11_TABLE = (
+    Setting("width", "Sim table width (cm)", "--width", 66, "float", minimum=45, maximum=100),
+    Setting("depth", "Sim table depth (cm)", "--depth", 56, "float", minimum=35, maximum=100),
+    Setting("height", "Sim table top above model zero (cm)", "--height", 42.5, "float", minimum=25, maximum=65),
+    Setting("gap", "Shoulder to rear table edge (cm)", "--gap", 28, "float", minimum=14, maximum=60),
+)
 TWIN_MODE = Setting("depth_mode", "OAK-D depth mode", "--depth-mode", "balanced", "choice", TWIN_MODES)
 DEMO = str(RESOURCE_DIRECTORY / "examples/simulation/demo")
 SOURCE = Setting("source", "Recording or trial", "--file", kind="recording")
@@ -243,6 +249,17 @@ TOOLS = {
         ),
         ("numpy", "scipy", "pybullet"),
         "Robot trajectory preview with position/speed limits. The inherited angles-only fit uses a one-second movement. This is separate from motor physics.",
+    ),
+    "v11_play": Tool(
+        "Run V11 DMP cup transfer",
+        "aurora.simulation.dmp.v11",
+        (
+            Setting("live", "Live PyBullet window", "--live", True, "bool"),
+            Setting("direct", "Direct demonstration without cup goals", "--direct", False, "bool"),
+            *V11_TABLE,
+        ),
+        ("numpy", "scipy", "pybullet"),
+        "V11 simulation only. Space pauses, R restarts and Q exits. Disable live for a single validation run.",
     ),
     "mimic_sim": Tool(
         "Run synthetic Human Mimic",
@@ -513,13 +530,14 @@ TOOLS = {
             Setting("camera", "Camera", "--camera", "oak", "choice", ("oak", "webcam")),
             Setting("device_index", "Webcam index", "--device-index", 0, "int", minimum=0),
             Setting("video", "Recorded video (optional)", "--video", kind="file_optional"),
+            *V11_TABLE,
             Setting("live", "Run on the physical robot", "--live", False, "bool"),
             Setting("plan", "Calibrated pickup plan (required for live)", "--plan", kind="file_optional"),
             Setting("host", "Orin SSH host", "--host", kind="text_optional"),
             Setting("channel", "CAN interface", "--channel", "can0"),
         ),
         ("cv2", "numpy", "onnxruntime"),
-        "Detect a mug at a marked spot and run the simulator. Physical mode requires a "
+        "Click the mug for fixed V11 playback, or press C to map the table and marker 3 for simulation. Physical mode requires a "
         "calibrated plan, the arm at its taught boot reference, and a clear test area.",
         hardware=True,
     ),
@@ -833,6 +851,8 @@ def arguments_for(key: str, values: dict) -> list[str]:
             if not choices or not set(choices) <= set(setting.choices):
                 raise ValueError(f"Choose at least one {setting.label.lower()} option.")
             result.extend((setting.flag, *choices))
+            continue
+        if setting in V11_TABLE and (physical or str(value).strip() == str(setting.default)):
             continue
         value = str(value).strip()
         if not value and setting.kind.endswith("_optional"):

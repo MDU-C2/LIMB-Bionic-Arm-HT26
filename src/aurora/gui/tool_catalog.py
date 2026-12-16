@@ -241,46 +241,15 @@ TOOLS = {
         ("numpy", "scipy", "pybullet"),
         "Robot trajectory preview with position/speed limits. The inherited angles-only fit uses a one-second movement. This is separate from motor physics.",
     ),
-    "multidem_dmp_play": Tool(
-        "Play trained multi-demonstration DMP",
-        "aurora.simulation.dmp.multidem_playback",
+    "v11_play": Tool(
+        "Run V11 DMP cup transfer",
+        "aurora.simulation.dmp.v11",
         (
-            Setting(
-                "model",
-                "Trained model file",
-                "--model",
-                "artifacts/dmp_cup_transfer/model.npz",
-                "file",
-            ),
-            Setting(
-                "method",
-                "Playback model",
-                "--method",
-                "phase",
-                "choice",
-                ("direct", "single", "multi", "phase", "hybrid"),
-            ),
-            Setting(
-                "speed",
-                "Initial speed multiplier",
-                "--speed",
-                1.0,
-                "float",
-                minimum=0.25,
-                maximum=1.0,
-            ),
-            Setting(
-                "auto_grasp",
-                "Contact-gated simulated grasp/release",
-                "--auto-grasp",
-                False,
-                "bool",
-            ),
-            Setting("loop", "Loop playback", "--loop", False, "bool"),
-            Setting("headless", "Validate once without a window", "--headless", False, "bool"),
+            Setting("live", "Live PyBullet window", "--live", True, "bool"),
+            Setting("direct", "Direct demonstration without cup goals", "--direct", False, "bool"),
         ),
         ("numpy", "scipy", "pybullet"),
-        "Uses the saved real-data artifact with constraint-safe motor playback. Phase playback restores the existing table, cup, and target scene. Optional simulated grasp requires proximity and physical contact; it does not use EMG or hardware.",
+        "V11 simulation only. Space pauses, R restarts and Q exits. Disable live for a single validation run.",
     ),
     "mimic_sim": Tool(
         "Run synthetic Human Mimic",
@@ -859,7 +828,7 @@ def arguments_for(key: str, values: dict) -> list[str]:
         values.get("window", 200)
     ):
         raise ValueError("Window overlap must be shorter than the window.")
-    if key in {"dmp_play", "multidem_dmp_play", "pose_play"} and values.get(
+    if key in {"dmp_play", "pose_play"} and values.get(
         "loop"
     ) and values.get("headless"):
         raise ValueError("Choose either looping preview or one headless validation.")

@@ -236,12 +236,12 @@ class WorkflowTools:
         ).grid(row=0, column=0, sticky="w", pady=8)
         ttk.Label(
             trajectories,
-            text="Use the trained multi-demonstration model for real-data arm playback, or the experiment tools for individual recordings and diagnostics.",
+            text="Use V11 for real-data arm playback, or the experiment tools for individual recordings and diagnostics.",
             wraplength=780,
         ).grid(row=1, column=0, sticky="w", pady=6)
         for row, key in enumerate(
             (
-                "multidem_dmp_play",
+                "v11_play",
                 "dmp_experiment",
                 "dmp_comparison",
                 "dmp_synthetic",
@@ -911,7 +911,7 @@ class WorkflowTools:
             if key == "movement_capture"
             else "simulation"
             if tool.hardware
-            or key in {"joints", "dmp_play", "multidem_dmp_play", "mimic_sim", "pose_play"}
+            or key in {"joints", "dmp_play", "v11_play", "mimic_sim", "pose_play"}
             else "training"
             if key in {"emg_train", "movement_train"}
             else "analysis"
@@ -935,7 +935,7 @@ class WorkflowTools:
         )
         if started:
             output = values.get("output") or values.get("save")
-            if output or key not in {"dmp_comparison", "dmp_play", "multidem_dmp_play"}:
+            if output or key not in {"dmp_comparison", "dmp_play", "v11_play"}:
                 self.last_output.set(str(output) if output else "")
             self.action_status.set(
                 tool.title

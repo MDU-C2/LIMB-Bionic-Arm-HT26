@@ -50,6 +50,10 @@ def load_angles_demo(
     trial_dir: Path, source: Literal["auto", "raw", "clean"] = "auto"
 ) -> np.ndarray:
     """Load elbow plus three shoulder angles as a `(T, 4)` radian array."""
+    return _load_angles_demo(trial_dir, source)[0]
+
+
+def _load_angles_demo(trial_dir: Path, source: str) -> tuple[np.ndarray, float | None]:
     names = {
         "auto": ["angles.npz", "angles_raw.npz", "angles_clean.npz"],
         "raw": ["angles_raw.npz", "angles.npz"],
@@ -62,6 +66,7 @@ def load_angles_demo(
         raise FileNotFoundError(f"No angles NPZ found in {trial_dir}")
 
     with np.load(path, allow_pickle=False) as data:
+        times = np.asarray(data["time_s"], dtype=float) if "time_s" in data else None
         if "elbow_rad" in data and "shoulder_rad" in data:
             elbow, shoulder = data["elbow_rad"], data["shoulder_rad"]
         elif "elbow_deg" in data and "shoulder_deg" in data:
@@ -73,6 +78,16 @@ def load_angles_demo(
     q_demo = np.column_stack([elbow, shoulder])
     if q_demo.ndim != 2 or q_demo.shape[1] != 4:
         raise ValueError(f"Expected four angle columns, got {q_demo.shape}")
+    duration = None
+    if times is not None:
+        if times.shape != (len(q_demo),) or len(times) < 2 or not np.isfinite(times).all():
+            raise ValueError(f"Invalid timestamps in {path}")
+        intervals = np.diff(times)
+        if np.any(intervals <= 0) or not np.allclose(intervals, intervals[0], rtol=1e-6, atol=1e-9):
+            raise ValueError(f"Expected uniformly spaced timestamps in {path}")
+        # Never shorten a timed movement by dropping invalid samples.
+        _validate(q_demo, float(intervals[0]))
+        duration = float(times[-1] - times[0])
     # Sensor dropouts in the inherited recordings appear as non-finite rows.
     valid = np.all(np.isfinite(q_demo), axis=1)
     if not np.all(valid):
@@ -83,7 +98,7 @@ def load_angles_demo(
     q_demo = q_demo[valid]
     if len(q_demo) < 10:
         raise ValueError(f"Not enough valid angle samples: {q_demo.shape}")
-    return q_demo
+    return q_demo, duration
 
 
 def resolve_saved_dmp_rollout_path(
@@ -145,9 +160,9 @@ def load_dmp_trajectory(
         dt = float(dt_values.reshape(-1)[0])
         return _validate(q_gen, dt), dt
 
-    q_demo = load_angles_demo(trial_dir, source=rollout_source)
+    q_demo, duration = _load_angles_demo(trial_dir, rollout_source)
     timing = trial_dir / "timing.json"
-    tau = float(read_json_object(timing)["duration_seconds"]) if timing.is_file() else 1.0
+    tau = float(read_json_object(timing)["duration_seconds"]) if timing.is_file() else (duration if duration is not None else 1.0)
     if not np.isfinite(tau) or tau <= 0:
         raise ValueError("Trajectory duration must be finite and positive")
     dt = tau / (len(q_demo) - 1)

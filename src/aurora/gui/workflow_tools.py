@@ -279,6 +279,7 @@ class WorkflowTools:
         diagnostic_keys = (
             "sensor_learning",
             "preprocess_trial",
+            "offline_fusion",
             "serial_control",
             "legacy_ble_preview",
             "ble_check",
@@ -653,10 +654,20 @@ class WorkflowTools:
             and selected.name == "trial.json"
         ):
             defaults["source"] = str(selected)
+        if key == "offline_fusion" and "source" not in defaults and self.last_output.get():
+            candidate = Path(self.last_output.get())
+            if (candidate / "fusion_events.jsonl").is_file():
+                defaults["source"] = str(candidate)
         if key in {"dmp_comparison", "dmp_play"} and "path" not in defaults:
             candidate = Path(self.last_output.get())
             if (candidate / "experiment.json").is_file():
                 defaults["path"] = str(candidate)
+            elif (
+                key == "dmp_play"
+                and (candidate / "fusion_summary.json").is_file()
+                and (candidate / "segment_001" / "angles.npz").is_file()
+            ):
+                defaults["path"] = str(candidate / "segment_001")
         shared = {
             "subject": gui.recording_subject,
             "side": gui.recording_camera_side,
@@ -682,6 +693,7 @@ class WorkflowTools:
             if (
                 not value
                 and selected
+                and key != "offline_fusion"
                 and setting.key in {"source", "file", "recording", "trial", "training"}
             ):
                 value = str(selected)
@@ -803,6 +815,8 @@ class WorkflowTools:
             launch.configure(state="disabled")
             status.set("Checking required capabilities...")
             requirements = list(tool.requirements)
+            if key == "offline_fusion" and self.form_values(variables).get("model"):
+                requirements.append("torch")
             models = self.form_values(variables).get("models", ())
             if key == "emg_train" and set(models) & {"ann", "lstm"}:
                 requirements += ["torch", "onnx", "onnxruntime"]
@@ -837,6 +851,9 @@ class WorkflowTools:
         if key == "emg_train":
             for variable in variables["models"].values():
                 variable.trace_add("write", lambda *_: check())
+
+        if key == "offline_fusion":
+            variables["model"].trace_add("write", lambda *_: check())
 
         def recheck():
             has_python_dependencies.cache_clear()

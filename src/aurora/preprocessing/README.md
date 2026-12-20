@@ -84,6 +84,32 @@ The fusion export orders events on the recorded trial clock and includes
 validity by source. The summary records timing gaps and window coverage.
 Physical synchronization requires an independent reference. Camera data is optional.
 
+### Offline fusion and simulated playback
+
+In **Diagnostics**, run **Preprocess saved trial** and then **Fuse preprocessed trial**.
+Select the folder containing the processed files. Each analysis writes a new directory
+outside the input folder and records its results in `fusion_summary.json`.
+
+- **arm** uses Jonas Gerne's kinematic EKF and both IMUs. It fits the alignment on
+  the selected trial for preview only. Inspect `trajectory_events.csv` and
+  `trajectory_uniform.csv`. Invalid spans split the motion. **Play DMP trajectory**
+  can open each `segment_NNN` folder with at least ten usable samples.
+  The mapper converts OAK-D Z toward the lens to positive depth. Playback fits the
+  recorded duration unless an explicit `timing.json` overrides it. Simulation speed
+  limits can still lengthen playback.
+- **filters** runs Antonia Sofia Juric's offline adaptation of Oscar Ågren's HT25
+  complementary filter and EKF. IMU 0 tracks the forearm and IMU 1 the upper arm.
+  The result is `fused_state.csv`. With both IMUs and subject/trial metadata,
+  `processed.zip` contains one trial for V11 inspection. Check the eligibility
+  result in Activity. V11 uses the camera columns and checks IMU coverage.
+  Filter position estimates lack validated alignment. A single trial cannot
+  supply independent training, validation and test participants.
+- **grip** writes EMG activity and finger features to `grip.csv` using Jonas's
+  feature windows. Missing data resets the sequence. Phase and confidence
+  stay empty unless you supply a compatible trained PyTorch grip checkpoint.
+
+These analyses use saved files only. They neither connect to Orin nor issue motor commands.
+
 ### Important settings and code changes
 - `main.py`: input/output paths, preview menu and temporary calibration window (`PREVIEW_CALIBRATION_S = 0.5`).
 - `filters.py`: `EMGConfig` (activity smoothing, timestamp gaps) and `IMUConfig` (EMA smoothing, timestamp gaps).

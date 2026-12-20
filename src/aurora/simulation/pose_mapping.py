@@ -57,6 +57,16 @@ class CameraArmMapper:
         if shoulder is None or elbow is None or wrist is None:
             return None
 
+        return self.calculate_metric(shoulder, elbow, wrist)
+
+    def calculate_metric(
+        self, shoulder: np.ndarray, elbow: np.ndarray, wrist: np.ndarray,
+    ) -> np.ndarray | None:
+        """Map metric points with Y up and positive depth to DMP joint angles."""
+        points = np.asarray([shoulder, elbow, wrist], dtype=float)
+        if points.shape != (3, 3) or not np.isfinite(points).all() or np.any(points[:, 2] <= 0):
+            return None
+        shoulder, elbow, wrist = points
         upper_arm = elbow - shoulder
         forearm = wrist - elbow
         upper_length = np.linalg.norm(upper_arm)

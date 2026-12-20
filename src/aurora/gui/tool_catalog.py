@@ -486,6 +486,20 @@ TOOLS = {
         ("matplotlib",),
         "Save offline EMG, IMU and camera analysis from the selected trial.",
     ),
+    "offline_fusion": Tool(
+        "Fuse preprocessed trial",
+        "aurora.preprocessing.fusion.run",
+        (
+            Setting("source", "Preprocessed trial folder", "--trial", kind="directory"),
+            Setting("analysis", "Analysis", "--analysis", "arm", "choice", ("arm", "filters", "grip")),
+            Setting("model", "Grip model (optional .pt)", "--model", kind="file_optional"),
+            OUTPUT,
+        ),
+        ("numpy", "scipy"),
+        "Arm exports motion for DMP playback. Filters exports fused_state.csv for V11. "
+        "Grip combines EMG and hand features. Phase predictions require a trained model and PyTorch. "
+        "All analyses run offline.",
+    ),
     "benchmark_twin": Tool(
         "Compare OAK-D modes",
         "aurora.robot.twin_benchmark",
@@ -818,6 +832,8 @@ def arguments_for(key: str, values: dict) -> list[str]:
     )
     if physical and not str(values.get("host", "")).strip():
         raise ValueError("Enter the Orin SSH host from Robot before starting a physical CAN check.")
+    if key == "offline_fusion" and values.get("model") and values.get("analysis") != "grip":
+        raise ValueError("Select grip analysis to use a grip model.")
     if key == "motor_test" and values.get("live") and not values.get("verified"):
         raise ValueError("Select at least one verified bench axis before enabling motion.")
     if key == "mug_pickup" and physical and (not values.get("plan") or values.get("video")):

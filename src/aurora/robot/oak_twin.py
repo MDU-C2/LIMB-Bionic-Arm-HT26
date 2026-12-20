@@ -2,8 +2,8 @@
 """Record paired OAK-D frames and replay them from the local camera session."""
 
 import argparse
-from contextlib import ExitStack
 import json
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -38,7 +38,8 @@ def save_pair(session, frame, depth):
 def record(output, closing, mode="balanced"):
     import tkinter as tk
     from tkinter import ttk
-    from aurora.robot.arm_twin import open_camera
+
+    from aurora.sensors.camera.oak_camera import open_camera
 
     with ExitStack() as stack:
         frames, rgb, depth_queue, intrinsics = open_camera(stack, stereo=True, mode=mode)

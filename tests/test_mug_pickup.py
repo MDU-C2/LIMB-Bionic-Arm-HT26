@@ -2,15 +2,14 @@
 """Offline regression checks for the camera gate and waypoint playback."""
 
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from aurora.gui.tool_catalog import arguments_for
 from aurora.robot.mug_pickup import PickupGate, table_targets
-from aurora.robot.mug_transfer import MugTransfer, STAGES, load_plan
-
+from aurora.robot.mug_transfer import STAGES, MugTransfer, load_plan
 
 MUG = {"bbox_xyxy": [45, 45, 55, 55]}
 OTHER_MUG = {"bbox_xyxy": [78, 78, 92, 92]}

@@ -7,7 +7,6 @@ from tkinter import ttk
 
 from aurora.gui.project_support import CONSOLE
 
-
 CONNECTED = re.compile(r"^(?:Listening|Reconnected) on (.+) at 115200 baud\.$")
 
 

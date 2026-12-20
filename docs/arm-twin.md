@@ -58,17 +58,58 @@ Live robot tracking and video replay draw green arm links, amber traces for visi
 
 By default sliders change the simulator target. Sending a single physical step requires **Enable motion** and **Send selected joint**. The camera compares shoulder lift and elbow bend with the target. Finger and cup estimates are visual feedback. Taught transfers use the pickup area and saved waypoints.
 
+## Check repeatability without commanding a move
+
+**Joint memory…** opens the [last controller outputs](orin.md#review-the-last-joint-positions).
+In live mode **Camera − CAN estimate** compares shoulder lift and elbow bend
+in simulator degrees. The camera cannot independently measure every joint.
+
+For an optional return check use the existing AprilTag 36h11 sheet. Attach
+ID 0 to a rigid fixture and ID 1 near the wrist. Keep the camera fixed,
+both tags visible and the arm markings clear. Enable **Wrist tags** in the
+OAK-D robot view. This check also works without a CAN connection.
+
+1. With motion disabled and the arm stationary at the marked reference,
+   select **Set tag baseline**. The baseline uses the median of five fresh
+   stereo observations of the vector from tag 0 to tag 1.
+2. After an independently supervised, unloaded return to the same marks,
+   disable motion, wait for the tags to settle, then choose **Record return**.
+   Repeat for each trial. The controls only record observations.
+3. Inspect the CSV in `outputs/reference-checks/`. It records UTC time, the
+   tag vector, distance from baseline, sample spread in millimetres and
+   available fresh arm estimates. A blank angle means no paired report.
+
+Displacement during a move is expected. Compare only like poses. Changes in
+camera angle, marker alignment or depth quality can mimic drift. This check
+cannot identify a missed motor step or authorize motion. Toggling tags off
+ends the current series. The next baseline starts a new file.
+
 ## Physical control
 
-Teach software limits in the motor panel before using the twin. Create a joint calibration file in JSON format with entries for `leftright`, `updown`, `upper`, `elbow`, and `wrist`. Each entry has `sim_zero`, the simulator angle at physical boot zero, and `sim_per_robot`, the measured signed simulator degrees per physical operator degree.
+Close Motor controls before connecting the twin. Use the same **Orin SSH host**
+and **CAN interface** as the [taught limits](orin.md#teach-travel-limits).
+The JSON axis map needs `leftright`, `updown`, `upper`, `elbow` and `wrist`.
+Each entry contains `sim_zero` (the simulator angle at the chosen reference)
+and `sim_per_robot` (signed simulator degrees per operator degree).
 
-Enter the **Orin SSH host** and **CAN interface** such as `can0` for the physical connection. With **Connect to the physical arm for playback** checked, capture the reference at boot zero. Physical control requires a fresh RGB and stereo estimate. Select **updown** or **elbow**, set its simulator target, confirm the area is clear, and click **Enable motion → Send selected joint**. The camera and CAN estimate both have to be within 5° of the requested physical position. The move is explicitly submitted and uses the existing taught limits and watchdog. **Stop** or **Esc** disables motion.
+| Mode | Reference for the arm map and camera capture |
+|---|---|
+| Single joint or Follow slider | Controller boot zero |
+| Mug plan after [manual homing](mug-pickup.md#manual-homing-and-mug-playback) | Confirmed physical marks |
+| Mug plan without a homing record | Controller boot zero |
 
-To use the twin alongside the fixed-spot mug transfer, select the [taught mug plan](mug-pickup.md) in the same form. Keep the marked pickup and drop-off fixed. The target arm displays the current commanded waypoint. If the camera estimate becomes stale during the transfer, the twin requests a stop. Verify all landmarks over the intended path first. A mug can hide the palm. The twin rejects a plan if any mapped angle falls outside the simulator's joint limits.
+Select **Connect to the physical arm for playback** and capture the matching
+reference. Physical control requires fresh RGB and stereo estimates. For a
+single move, select **updown** or **elbow**, set the simulator target, confirm
+the area is clear and select **Enable motion → Send selected joint**.
+Both estimates must be within 5° of the target. **Stop** or **Esc** disables motion.
+
+For mug playback, select the taught plan. Camera mug pickup and the twin
+share the same zero, taught ranges and travel caps.
+
+Keep the marked pickup and drop-off fixed. The target arm displays the current commanded waypoint. If the camera estimate becomes stale during the transfer, the twin requests a stop. Verify all landmarks over the intended path first. A mug can hide the palm. The twin rejects a plan if any mapped angle falls outside the simulator's joint limits.
 
 ## Follow a slider
-
-The live motor panel remains available separately under **Robot**. Close it before opening a physical twin session. Current AURORA sends its helper over SSH when the panel opens. Reopen the panel after updating. No manual upload is needed for this control path.
 
 1. In **Preview without camera**, use **Create / edit axis map** to enter verified signed scales and simulator angles at the boot pose. Save the JSON and select it in the launch form. Empty scale fields require a value. Never guess a direction.
 2. Use **robot** tracking and the physical connection without a mug plan. Capture the reference at boot zero, select a taught joint and enable motion. With **Follow slider** off the original single-step workflow stays available.
@@ -80,6 +121,10 @@ The twin limits following to 1°/s and keeps each incremental target within 5° 
 ## Refine calibration
 
 Capture the reference once, then use **Sample calibration** with motion disabled and the arm stationary. Collect at least three distinct stable poses over a span of at least 5° per observed joint, including zero. Use the existing single-step controls between samples. Wait until motion is disabled and the estimate is steady. Recapturing the reference clears samples. A fit estimates signed simulator degrees per reported motor degree through the boot reference. Inconsistent fits are rejected. **Review / save map** writes a separate file for the next launch. Check the fit on additional poses before relying on it. The model cannot detect skipped steps or compensate for all loads.
+
+## Reading the controller estimates
+
+In live mode the right column compares each fresh controller estimate with the simulator target using the signed axis map. Only axes in the current session can report. The four arm values come from CAN angle reports. The wrist estimate comes from commanded PWM. Missing, invalid and expired reports show a dash. The log adds separate `can_est_*` and `can_error_*` columns. These values never replace the camera measurements or drive a correction. For a simulation-only check of all ten motors, use [V11 offline checks](mug-pickup.md#v11-offline-checks).
 
 ## DMP preview and future work
 

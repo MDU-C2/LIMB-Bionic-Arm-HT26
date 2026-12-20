@@ -16,8 +16,8 @@ import tkinter as tk
 import unittest
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 from tkinter import ttk
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np

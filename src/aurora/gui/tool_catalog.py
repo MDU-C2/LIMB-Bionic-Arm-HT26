@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aurora.paths import RESOURCE_DIRECTORY
-from aurora.sensors.camera.oak_camera import TWIN_MODES
 from aurora.robot.can_protocol import AXES, MOTOR_AXES
+from aurora.sensors.camera.oak_camera import TWIN_MODES
+from aurora.simulation.dmp.table_settings import DIMENSIONS
 
 
 @dataclass(frozen=True)
@@ -37,11 +38,9 @@ class Tool:
     script: bool = False
 
 
-V11_TABLE = (
-    Setting("width", "Sim table width (cm)", "--width", 66, "float", minimum=45, maximum=100),
-    Setting("depth", "Sim table depth (cm)", "--depth", 56, "float", minimum=35, maximum=100),
-    Setting("height", "Sim table top above model zero (cm)", "--height", 42.5, "float", minimum=25, maximum=65),
-    Setting("gap", "Shoulder to rear table edge (cm)", "--gap", 28, "float", minimum=14, maximum=60),
+V11_TABLE = tuple(
+    Setting(key, dim.label, "--" + key, dim.default, "float", minimum=dim.minimum, maximum=dim.maximum)
+    for key, dim in DIMENSIONS.items()
 )
 TWIN_MODE = Setting("depth_mode", "OAK-D depth mode", "--depth-mode", "balanced", "choice", TWIN_MODES)
 DEMO = str(RESOURCE_DIRECTORY / "examples/simulation/demo")
@@ -538,7 +537,8 @@ TOOLS = {
         ),
         ("cv2", "numpy", "onnxruntime"),
         "Click the mug for fixed V11 playback, or press C to map the table and marker 3 for simulation. Physical mode requires a "
-        "calibrated plan, the arm at its taught boot reference, and a clear test area.",
+        "calibrated plan, the arm at the taught reference and a clear area. After manual homing, "
+        "close Motor controls without enabling motion and use the same host and CAN interface.",
         hardware=True,
     ),
     "robot_demo": Tool(

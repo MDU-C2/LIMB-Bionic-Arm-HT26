@@ -1,15 +1,16 @@
 # Majd
 """Calibration and simulation experiments for the front camera twin."""
 
-from pathlib import Path
-import json
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, ttk
 
 import numpy as np
 
+from aurora.json_utils import write_snapshot
 from aurora.paths import REPOSITORY_ROOT
-from aurora.robot.can_protocol import from_can_angle, to_can_angle, MAX_TRAVEL_DEG
+from aurora.robot.axis_mapping import validate_mapping
+from aurora.robot.can_protocol import MAX_TRAVEL_DEG, from_can_angle, to_can_angle
 from aurora.simulation.interactive.settings import LEFT_ARM_LIMITS_DEG
 
 CUP = REPOSITORY_ROOT / "artifacts/dmp_cup_transfer/playback_diagnostics_dmp_only.npz"
@@ -179,14 +180,13 @@ def edit_map(parent, mapping, report):
     ttk.Label(window, textvariable=note, wraplength=420).grid(row=6, column=0, columnspan=3)
 
     def save():
-        from aurora.robot.arm_twin import validate_mapping
         try:
             result = {key: {k: float(v.get()) for k, v in row.items()} for key, row in fields.items()}
             validate_mapping(result)
             name = filedialog.asksaveasfilename(parent=window, defaultextension=".json",
                                                 initialfile="arm-map.json")
             if name:
-                Path(name).write_text(json.dumps(result, indent=2), encoding="utf-8")
+                write_snapshot(Path(name), result)
                 report("Saved axis map. Choose it in Camera arm twin on the next launch.")
                 window.destroy()
         except (ValueError, OSError) as exc:

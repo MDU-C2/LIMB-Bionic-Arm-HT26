@@ -304,6 +304,9 @@ class SimulationTabsMixin(MotionToolsMixin):
         if demo == "cup":
             command = [str(self.simulation_python), "-u", "-m", "aurora.simulation.dmp.v11", "--live", "--once"]
             title = "V11 cup transfer"
+        elif demo == "checks":
+            command = [str(self.simulation_python), "-u", "-m", "aurora.gui.v11_lab"]
+            title = "V11 offline checks"
         elif demo:
             command += ["--demo", demo]
             title = "Wave and grip demo"

@@ -1,16 +1,20 @@
 # Majd
 """Local robot travel profiles taught from a repeatable reference pose."""
 
-import json
 import math
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 
+from aurora.json_utils import read_json_object, write_snapshot
 from aurora.paths import REPOSITORY_ROOT
 from aurora.robot.can_protocol import (
-    AXES, MAX_TRAVEL_DEG, MOTOR_AXES, SERVO_AXES, SERVO_LIMITS,
-    SERVO_PWM_RANGE, from_can_angle, to_can_angle,
+    AXES,
+    MAX_TRAVEL_DEG,
+    MOTOR_AXES,
+    SERVO_AXES,
+    SERVO_PWM_RANGE,
+    from_can_angle,
+    to_can_angle,
 )
+from aurora.robot.servo_angles import PWM_TOLERANCE_US, angle_from_pwm
 
 PROFILE_PATH = REPOSITORY_ROOT / ".aurora" / "robot-limits.json"
 
@@ -29,14 +33,15 @@ def validate_range(axis, lower, upper):
     return lower, upper
 
 
-def load_profile(host, channel):
+def _read_profiles():
     try:
-        document = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+        return read_json_object(PROFILE_PATH)
     except FileNotFoundError:
         return {}
-    if not isinstance(document, dict):
-        raise ValueError("Invalid robot limits file.")
-    profile = document.get(f"{host}/{channel}", {})
+
+
+def _validated_profile(document, key):
+    profile = document.get(key, {})
     if not isinstance(profile, dict):
         raise ValueError("Invalid robot limits profile.")
     for axis, bounds in profile.items():
@@ -46,23 +51,16 @@ def load_profile(host, channel):
     return profile
 
 
+def load_profile(host, channel):
+    return _validated_profile(_read_profiles(), f"{host}/{channel}")
+
+
 def save_range(host, channel, axis, lower, upper):
     bounds = validate_range(axis, lower, upper)
-    try:
-        document = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        document = {}
+    document = _read_profiles()
     key = f"{host}/{channel}"
-    document[key] = {**load_profile(host, channel), axis: bounds}
-    PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    file = NamedTemporaryFile(mode="w", encoding="utf-8", dir=PROFILE_PATH.parent, delete=False)
-    temporary = Path(file.name)
-    try:
-        with file:
-            json.dump(document, file, indent=2)
-        temporary.replace(PROFILE_PATH)
-    finally:
-        temporary.unlink(missing_ok=True)
+    document[key] = {**_validated_profile(document, key), axis: bounds}
+    write_snapshot(PROFILE_PATH, document)
     return bounds
 
 
@@ -80,12 +78,12 @@ def check_arm_target(axis, bounds, reference, target):
 def servo_angle_bounds(axis, taught, pulse_min, pulse_max):
     # Current hand firmware maps all six logical angles from high PWM to low PWM.
     # Leave room for PWM quantization at a taught endpoint inside the firmware range.
-    lower = max(taught[0] + 3, pulse_min)
+    lower = max(taught[0] + PWM_TOLERANCE_US, pulse_min)
     upper = min(taught[1], pulse_max)
     if lower > upper:
         raise ValueError(f"{SERVO_AXES[axis][0]} taught range does not overlap its firmware angle range.")
-    angle_per_us = SERVO_LIMITS[axis][0] / (pulse_max - pulse_min)
-    return (pulse_max - upper) * angle_per_us, (pulse_max - lower) * angle_per_us
+    return (angle_from_pwm(axis, upper, pulse_min, pulse_max),
+            angle_from_pwm(axis, lower, pulse_min, pulse_max))
 
 
 def check_servo_target(axis, bounds, target):

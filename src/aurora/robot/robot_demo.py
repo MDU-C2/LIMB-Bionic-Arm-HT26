@@ -3,28 +3,35 @@
 
 import argparse
 import tkinter as tk
-from time import monotonic
 from threading import Event
+from time import monotonic
 from tkinter import messagebox, ttk
 
 from aurora.recording.common import enable_ctrl_break_as_interrupt
-from aurora.robot.can_protocol import AXES, FEEDBACK_TIMEOUT, SERVO_AXES, from_can_angle, to_can_angle
+from aurora.robot.can_protocol import (
+    AXES,
+    FEEDBACK_TIMEOUT,
+    SERVO_AXES,
+    from_can_angle,
+    to_can_angle,
+)
 from aurora.robot.demo_sequence import DEMO_AXES, DEMO_DEFAULTS, DEMO_PROTOCOL, build_sequence
-from aurora.robot.orin_connection import RemoteBench
+from aurora.robot.orin_connection import RemoteBench, add_live_arguments
+from aurora.robot.pose_review import ask_reference
 from aurora.robot.ssh_password import read_password
 from aurora.robot.taught_limits import (
-    check_arm_target, check_servo_target, load_profile, servo_angle_bounds,
+    check_arm_target,
+    check_servo_target,
+    load_profile,
+    servo_angle_bounds,
 )
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live", action="store_true")
-    parser.add_argument("--host", default="")
-    parser.add_argument("--channel", default="can0")
-    parser.add_argument("--password-stdin", action="store_true", help=argparse.SUPPRESS)
+    add_live_arguments(parser)
     args = parser.parse_args(argv)
-    if (args.live and not args.host) or (args.password_stdin and not args.live):
+    if (args.live and not args.host.strip()) or (args.password_stdin and not args.live):
         parser.error("Choose an Orin SSH host for live mode.")
     password = read_password() if args.password_stdin else None
     closing = Event()
@@ -129,19 +136,16 @@ def main(argv=None):
         except (ValueError, OSError) as error:
             report(str(error))
 
-    def enable():
-        if remote is None or motion_enabled:
-            return
-        if messagebox.askyesno(
-            "Enable demo motion",
-            "Confirm the supported arm is at its reference, the area is clear, and the physical cutoff is available. "
-            "The first enable after hand ESP32 boot applies its configured pose.",
-            parent=root,
-        ):
+    def enable_checked(connection):
+        if connection is remote and not motion_enabled:
             try:
-                remote.send("enable_motion")
+                remote.send("enable_motion", reference_confirmed=True)
             except OSError as error:
                 report(str(error))
+
+    def enable():
+        if remote is not None and not motion_enabled:
+            ask_reference(root, remote, enable_checked)
 
     def stop():
         if remote is None:

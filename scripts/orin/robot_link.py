@@ -31,9 +31,9 @@ from can_protocol import (
     MAX_ABS_TARGET_DEG,
     MOTOR_AXES,
     SERVO_AXES,
-    SERVO_LIMITS,
     SERVO_JOG_ID,
     SERVO_JOG_PROTOCOL_VERSION,
+    SERVO_LIMITS,
     SERVO_PWM_ID,
     SERVO_PWM_RANGE,
     STEP_COUNT_IDS,
@@ -79,6 +79,7 @@ TEMPORARY_TX_ERRORS = {errno.EAGAIN, errno.EWOULDBLOCK, errno.ENOBUFS}
 MOTION_CONTROL_IDS = (0x23E, 0x25E, 0x27E)
 MOTION_REPORT_IDS = (0x4AA, 0x4AB, 0x4AC)
 MOTION_BOARD_NAMES = ("shoulder", "elbow", "hand")
+ARM_STOP_ACK = {**STOP_ACK, "leftright": 0x3A1}
 PROTECTED_MOVES = (0x220, 0x221, 0x222, 0x240, 0x260, 0x261, 0x262, 0x263, 0x264, 0x265, 0x270)
 
 
@@ -101,15 +102,21 @@ class MotionSessionTransport:
         self.ready = False
         self.deadline = 0.0
         self.next_keepalive = 0.0
+        self.homing = False
+
+    def report_state(self, state):
+        self.publish("home_session" if self.homing else "motion_session", state=state)
 
     def _control(self, board, operation, token):
         self.transmit(MOTION_CONTROL_IDS[board], bytes((operation,)) + token.to_bytes(3, "little"))
 
-    def enable(self, now):
+    def enable(self, now, *, homing=False):
         if self.tokens:
             raise ValueError("Motion is already enabled or waiting for the ESP32s.")
         expected = {}
         for board in self.boards:
+            if homing and board == 2:
+                continue  # First hand enable can apply startup PWM.
             token, enabled, stamp = self.reports.get(board, (0, False, -math.inf))
             if now - stamp >= 0.8 or enabled:
                 raise ValueError(
@@ -117,10 +124,11 @@ class MotionSessionTransport:
                     "All selected boards need the motion-session firmware."
                 )
             expected[board] = token
+        self.homing = homing
         self.tokens = expected
         self.deadline = now + 1.0
         self.next_keepalive = now + 0.2
-        self.publish("motion_session", state="enabling")
+        self.report_state("enabling")
         for board, token in expected.items():
             self._control(board, 1, token)
 
@@ -128,9 +136,10 @@ class MotionSessionTransport:
         tokens, self.tokens = self.tokens, {}
         self.confirming.clear()
         self.ready = False
-        self.publish("motion_session", state="disabled")
         for board, token in tokens.items():
             self._control(board, 3, token)
+        self.report_state("disabled")
+        self.homing = False
 
     def observe(self, frame, now):
         if len(frame) != FRAME.size:
@@ -143,6 +152,10 @@ class MotionSessionTransport:
         if not token:
             return
         state = data[1]
+        previous = self.reports.get(board)
+        if (previous and board in self.boards and board < 2 and not self.tokens and state == 0
+                and previous[1] == 0 and (previous[0] != token or now - previous[2] >= .8)):
+            raise RuntimeError("Arm controller restarted or went silent. Reconnect and verify the reference.")
         self.reports[board] = token, state, now
         if board in self.tokens and board not in self.confirming and state == 2:
             self.tokens[board] = token
@@ -159,7 +172,7 @@ class MotionSessionTransport:
             for board, expected in self.tokens.items()
         ):
             self.ready = True
-            self.publish("motion_session", state="enabled")
+            self.report_state("enabled")
 
     def tick(self, now):
         if not self.tokens:
@@ -174,7 +187,7 @@ class MotionSessionTransport:
             return
         if now >= self.next_keepalive:
             if self.confirming == self.tokens.keys():
-                for board in self.boards:
+                for board in self.tokens:
                     self._control(board, 2, self.tokens[board])
             self.next_keepalive = now + 0.2
 
@@ -183,6 +196,8 @@ class MotionSessionTransport:
             if not self.ready:
                 raise ValueError("Enable motion in AURORA before sending a target.")
             board = 0 if ident <= 0x222 else 1 if ident == 0x240 else 2
+            if board not in self.tokens:
+                raise ValueError("Controller is outside the active motion session.")
             ident = CAN_EFF_FLAG | (self.tokens[board] << 5) | PROTECTED_MOVES.index(ident)
         self.transmit(ident, data)
 
@@ -330,6 +345,9 @@ class Bench:
         self.heartbeat = now
         self.feedback = {}
         self.step_feedback = {}
+        self.counts = {}
+        self.last_change = now
+        self.elbow_stamp = -math.inf
         self.active = {}
         self.servo_deadlines = {}
         self.elbow_report = None
@@ -342,6 +360,7 @@ class Bench:
             raise RuntimeError("CAN controller entered BUS-OFF. Resume with a new bench session.")
         elbow_report = decode_elbow_state(frame)
         if elbow_report is not None and "elbow" in self.axes:
+            self.elbow_stamp = now
             if elbow_report != self.elbow_report:
                 self.elbow_report = elbow_report
                 state, steps = elbow_report
@@ -354,6 +373,9 @@ class Bench:
         if steps is not None:
             axis, count, scale = steps
             if axis in self.axes:
+                if self.counts.get(axis) != (count, scale):
+                    self.last_change = now
+                self.counts[axis] = count, scale
                 self.step_feedback[axis] = scale, now
                 self.emit("joint_steps", axis=axis, count=count, steps_per_degree=scale)
                 motion = self.active.get(axis)
@@ -561,6 +583,207 @@ class Bench:
         return now - self.heartbeat < HEARTBEAT_TIMEOUT
 
 
+class ManualHoming:
+    """Exclusive arm-only mode. Orin owns the target, pulse lifetime and STOP barrier."""
+
+    def __init__(self, bench, session):
+        self.bench, self.session = bench, session
+        self.running = False
+        self.held = self.pending = self.reference = None
+        self.disarming = None
+        self.passive_tokens = {}
+        self.tickets = {}
+        self.next_prompt = 0.0
+        self.limit_reached = False
+
+    def check_feedback(self, now):
+        b = self.bench
+        b.check_elbow_state()
+        if now - b.elbow_stamp >= .65:
+            raise ValueError("Waiting for fresh elbow state.")
+        for axis in AXES:
+            angle, stamp = b.feedback.get(axis, (0, -math.inf))
+            _, steps_at = b.step_feedback.get(axis, (0, -math.inf))
+            if now - stamp >= .3 or now - steps_at >= .65:
+                raise ValueError(f"{AXES[axis][0]} needs fresh angles and STEP counts.")
+            if abs(angle) > self.limits[axis][0] + .0001:
+                raise ValueError(f"{AXES[axis][0]} is outside the configured boot travel.")
+
+    def settled(self, now):
+        b = self.bench
+        return (not self.held and not self.pending and now - max(self.barrier, b.last_change) >= .6
+                and all(abs(b.feedback[k][0] - count / scale) < .001
+                        and min(b.step_feedback[k][1], b.feedback[k][1]) > self.barrier
+                        for k, (count, scale) in b.counts.items()))
+
+    def begin(self, data, now):
+        b = self.bench
+        if (self.running or self.disarming is not None or self.session.tokens or b.active or b.servo_deadlines
+                or not AXES.keys() <= b.axes or data.get("bench_checked") is not True):
+            raise ValueError("Check the bench and disable normal motion before manual homing.")
+        caps = data.get("caps")
+        if not isinstance(caps, dict) or caps.keys() != AXES.keys():
+            raise ValueError("Homing requires all four arm caps.")
+        self.limits = {k: joint_limits(k, data.get("travel"), caps[k]) for k in AXES}
+        self.check_feedback(now)
+        self.barrier = now
+        self.limit_reached = False
+        self.reference = None
+        self.session.enable(now, homing=True)
+        self.running = True
+
+    def observe(self, frame, now):
+        if self.pending and len(frame) == FRAME.size:
+            ident, size, data = FRAME.unpack(frame)
+            axis, token, _ = self.pending
+            if ident == ARM_STOP_ACK[axis] and size == 4 and data[:4] == token:
+                self.pending = None
+                self.barrier = now
+
+    def release(self, now):
+        self.tickets.clear()
+        if self.held:
+            axis, _ = self.held
+            token = struct.pack("<I", secrets.randbelow(0xFFFFFFFF) + 1)
+            self.session(AXES[axis][2], token)
+            self.pending = axis, token, now + .8
+            self.held = None
+
+    def abort(self, now):
+        if self.running:
+            try:
+                self.release(now)
+            finally:
+                self.running = False
+                self.pending = None
+                self.session.disable()
+
+    def idle_tokens(self, now):
+        tokens = []
+        for board in (0, 1):
+            token, state, stamp = self.session.reports.get(board, (0, 1, 0))
+            if state or now - stamp >= .8:
+                return []
+            tokens.append(token)
+        return tokens
+
+    def tick(self, now):
+        # A partial plan must not enable an unused board, but its home must stay valid.
+        if self.session.tokens:
+            for board, expected in self.passive_tokens.items():
+                token, state, stamp = self.session.reports[board]
+                if state or token != expected or now - stamp >= .8:
+                    raise RuntimeError("Idle arm board changed. Repeat manual homing.")
+        if self.disarming is not None:
+            tokens = self.idle_tokens(now)
+            if now - self.disarming >= 1.5 or self.reference != self.bench.counts:
+                raise RuntimeError("Homing disarm unconfirmed or counts changed. Home again.")
+            if len(tokens) == 2:
+                self.check_feedback(now)
+                offsets = {k: c / s for k, (c, s) in self.reference.items()}
+                self.bench.emit("home_complete", offsets=offsets, steps=self.reference, tokens=tokens)
+                self.disarming = None
+        if not self.running:
+            return
+        if not self.session.tokens:
+            raise RuntimeError("Homing enable failed. Reconnect and verify the arm.")
+        self.check_feedback(now)
+        if self.pending and now >= self.pending[2]:
+            raise RuntimeError("Homing STOP not acknowledged. Check the physical cutoff.")
+        if self.held and any(self.bench.counts[k] != saved for k, saved in self.stationary.items()):
+            raise RuntimeError("Another arm joint changed during homing. Check the arm.")
+        if self.held and (now >= self.deadline or now >= self.progress_deadline):
+            raise RuntimeError("Homing input expired or no STEP progress. Check the arm.")
+        if self.session.ready and now >= self.next_prompt:
+            # One-use Orin timestamps avoid clock synchronisation and stale SSH backlogs.
+            self.next_prompt = now + .09
+            self.tickets = {k: t for k, t in self.tickets.items() if now - t < .25}
+            stable = not self.limit_reached and self.settled(now)
+            if not stable and not self.held:
+                self.tickets.clear()
+            ticket = secrets.token_hex(8)
+            if stable or self.held:
+                self.tickets[ticket] = now
+            self.bench.emit("home_prompt", ticket=ticket, settled=stable, moving=bool(self.held))
+
+    def command(self, data, now):
+        op = data.get("op")
+        if op in {"home_cancel", "disable_motion", "stop"}:
+            self.disarming = self.reference = None
+            self.abort(now)
+            self.bench.emit("home_cancelled")
+            return
+        if op == "home_release":
+            self.limit_reached = False
+            self.release(now)
+            return
+        if op == "home_hold" and self.limit_reached:
+            return  # Ignore an in-flight reply until the desktop releases.
+        if op not in {"home_hold", "home_confirm"} or not self.session.ready:
+            raise ValueError("Only manual homing is available. Normal targets are locked.")
+        self.tick(now)
+        ticket = data.get("ticket")
+        if not isinstance(ticket, str) or now - self.tickets.pop(ticket, -math.inf) >= .25:
+            raise ValueError("Homing prompt expired. Check the local link.")
+        if not self.held and not self.settled(now):
+            raise ValueError("Wait for acknowledged STOP and stationary counts.")
+        if op == "home_confirm":
+            if self.held or data.get("marks_checked") is not True:
+                raise ValueError("Release the control and check all four marks.")
+            self.reference = self.bench.counts.copy()
+            # Disarm rotates both controller challenges. Wait for their new idle reports.
+            self.disarming = now
+            self.abort(now)
+            return
+        axis, direction = data.get("axis"), data.get("direction")
+        if not isinstance(axis, str) or axis not in AXES or type(direction) is not int or direction not in (-1, 1):
+            raise ValueError("Choose one arm axis and direction.")
+        angle = self.bench.feedback[axis][0]
+        if not self.held:
+            self.held = axis, direction
+            self.origin = self.progress = angle
+            self.stationary = {k: self.bench.counts[k] for k in AXES if k != axis}
+            self.progress_deadline = now + 1.
+        elif self.held != (axis, direction):
+            raise ValueError("Release and wait for STOP before changing axis or direction.")
+        sign = to_can_angle(axis, direction)
+        if sign * (angle - self.progress) < -.01:
+            raise ValueError("Unexpected homing direction.")
+        if sign * (angle - self.progress) >= .005:
+            self.progress = angle
+            self.progress_deadline = now + 1.
+        travel, cap = self.limits[axis]
+        speed = min(1., cap)
+        remaining = min(2. - sign * (angle - self.origin), travel - sign * angle)
+        if remaining <= .01:
+            self.limit_reached = True
+            self.release(now)
+            self.bench.emit("home_limit")
+            return
+        # A dropped link leaves at most a short absolute target, never a velocity command.
+        target = angle + sign * min(.2, remaining)
+        self.deadline = now + .32
+        self.session(AXES[axis][1], payload(target, speed, travel=travel, speed_limit=cap))
+
+    def check_enable(self, now, mug=None):
+        if self.disarming is not None:
+            raise ValueError("Waiting for homing disarm.")
+        self.passive_tokens = {}
+        if mug is not None:
+            tokens = self.idle_tokens(now)
+            if len(tokens) != 2 or tokens != mug["tokens"]:
+                raise ValueError("Arm session changed or missing. Repeat manual homing.")
+            for k in AXES.keys() & self.bench.axes:
+                if (self.bench.counts.get(k) != tuple(mug["steps"][k])
+                        or now - self.bench.step_feedback[k][1] >= .65):
+                    raise ValueError("Arm counts changed or stale. Repeat manual homing.")
+            self.passive_tokens = {i: t for i, t in enumerate(tokens) if i not in self.session.boards}
+        if self.reference is not None:
+            self.check_feedback(now)
+            if self.reference != self.bench.counts or not self.settled(now):
+                raise ValueError("Counts changed after homing. Check the marks and home again.")
+
+
 def emit(event, **fields):
     line = json.dumps({"event": event, **fields}, allow_nan=False).encode("utf-8") + b"\n"
     if os.write(sys.stdout.fileno(), line) != len(line):
@@ -736,10 +959,10 @@ def run_bench(interface, axes, *, demo=False):
     with socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW) as can, socket.socket(
         socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW
     ) as tx_can:
-        extra_ids = (*STOP_ACK.values(), SERVO_PWM_ID) if demo else (
-            (SERVO_PWM_ID,) if set(axes) & SERVO_AXES.keys() else ()
-        )
-        bind_feedback_socket(can, interface, axes, (*extra_ids, *MOTION_REPORT_IDS))
+        # Observe the complete pose, including passive joints. Only tx_axes
+        # participate in the watchdog, command validation and enable handshake.
+        extra_ids = (*ARM_STOP_ACK.values(), SERVO_PWM_ID)
+        bind_feedback_socket(can, interface, AXES, (*extra_ids, *MOTION_REPORT_IDS))
         can.setblocking(False)
         # A stalled SSH output pipe must not keep the bench open or delay STOP.
         os.set_blocking(sys.stdout.fileno(), False)
@@ -748,14 +971,16 @@ def run_bench(interface, axes, *, demo=False):
         transmit = ConfirmedCanTransmitter(tx_can, interface, tx_axes)
         session = MotionSessionTransport(transmit, tx_axes, emit)
         bench = (DemoBench if demo else Bench)(tx_axes, session, emit, monotonic())
+        home = ManualHoming(bench, session)
         source = sys.stdin.fileno()
         pending = b""
         waiting_after_bus_off = state == "BUS-OFF"
         try:
             emit("ready", version=DEMO_PROTOCOL if demo else SERVO_JOG_PROTOCOL_VERSION,
-                 can_state=state, motion_interlock=True, streaming=not demo)
+                 can_state=state, motion_interlock=True, streaming=not demo, mug_home=True,
+                 manual_homing=not demo and AXES.keys() <= bench.axes)
             while True:
-                inputs, _, _ = select.select([source, can], [], [], 0.1)
+                inputs, _, _ = select.select([source, can], [], [], .025 if home.running else .1)
                 if can in inputs:
                     # Bound each drain so feedback cannot starve the desktop stop pipe.
                     for _ in range(100):
@@ -772,12 +997,25 @@ def run_bench(interface, axes, *, demo=False):
                             continue
                         now = monotonic()
                         session.observe(frame, now)
+                        home.observe(frame, now)
+                        # Passive samples never enter Bench.feedback or the target queue.
+                        passive = decode_step_count(frame) or decode_servo_pwm(frame)
+                        if passive and passive[0] not in bench.axes:
+                            key = passive[0]
+                            if key in AXES:
+                                emit("joint_steps", axis=key, count=passive[1],
+                                     steps_per_degree=passive[2], passive=True)
+                            else:
+                                emit("servo_pwm", axis=key, pulse=passive[1], lower=passive[2],
+                                     upper=passive[3], passive=True)
+                            continue
                         bench.receive(frame, now)
                         if waiting_after_bus_off and bench.feedback:
                             waiting_after_bus_off = False
                 if not bench.tick(monotonic()):
                     break
                 session.tick(monotonic())
+                home.tick(monotonic())
                 if source in inputs:
                     block = os.read(source, 4096)
                     if not block:
@@ -787,26 +1025,38 @@ def run_bench(interface, axes, *, demo=False):
                         raise ValueError("Desktop command is too long")
                     while b"\n" in pending:
                         line, pending = pending.split(b"\n", 1)
-                        command = None
+                        command = operation = None
                         try:
                             command = json.loads(line)
                             operation = command.get("op") if isinstance(command, dict) else None
-                            if operation in {"enable_motion", "move", "pose", "servo_jog", "start_demo", "stream"}:
-                                if operation != "enable_motion" and not session.ready:
+                            if operation in {"enable_motion", "move", "pose", "servo_jog", "start_demo", "stream",
+                                             "home_begin", "home_hold"}:
+                                if operation not in {"enable_motion", "home_begin"} and not session.ready:
                                     raise ValueError("Enable motion in AURORA before sending a target.")
                                 current, current_rate, current_modes, _, _ = link_status(interface)
                                 if (current != "ERROR-ACTIVE" or current_rate != BITRATE
                                         or current_modes & {"LOOPBACK", "LISTEN-ONLY"}):
                                     raise ValueError(f"{interface} is {current}. Wait for ERROR-ACTIVE before moving.")
                                 require_transmit_progress(interface)
-                            if operation == "enable_motion":
+                            if (home.running or home.disarming is not None) and operation not in {"heartbeat", "close"}:
+                                home.command(command, monotonic())
+                            elif operation == "home_begin" and not demo:
+                                home.begin(command, monotonic())
+                            elif operation == "enable_motion":
+                                home.check_enable(monotonic(), command.get("mug_home"))
                                 session.enable(monotonic())
+                                home.reference = None
                             elif operation == "disable_motion":
                                 bench.stop_active()
                                 session.disable()
                             elif not bench.command(command, monotonic()):
                                 return
                         except (ValueError, OverflowError) as error:
+                            if home.running:
+                                raise RuntimeError(f"Manual homing interrupted. {error}") from error
+                            if operation == "home_begin":
+                                emit("home_cancelled", message=str(error))
+                                continue
                             if isinstance(command, dict) and command.get("op") == "stream":
                                 bench.stop_active()
                                 session.disable()
@@ -828,6 +1078,7 @@ def run_bench(interface, axes, *, demo=False):
             raise
         finally:
             try:
+                home.abort(monotonic())
                 bench.stop_active()
             finally:
                 if session.tokens:

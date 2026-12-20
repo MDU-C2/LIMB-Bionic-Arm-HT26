@@ -80,6 +80,10 @@ class ProjectTabsMixin:
                 command=lambda: self.start_interactive_simulation(demo="cup"),
             ),
             ttk.Button(
+                demo_actions, text="V11 offline checks",
+                command=lambda: self.start_interactive_simulation(demo="checks"),
+            ),
+            ttk.Button(
                 demo_actions, text="Wave and grip",
                 command=lambda: self.start_interactive_simulation(demo="gesture"),
             ),

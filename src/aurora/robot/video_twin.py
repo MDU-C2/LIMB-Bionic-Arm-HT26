@@ -10,10 +10,10 @@ import cv2
 import numpy as np
 
 from aurora.robot.oak_twin import StereoReplay
-from aurora.sensors.camera.front_arm_pose import FrontArmPose, depth_landmarks
-from aurora.simulation.interactive.settings import LOWERED_POSE_DEG
 from aurora.robot.twin_overlay import CupMarker, RobotOverlay, show_fingers
 from aurora.sensors.camera.cup_detection import CupDetector
+from aurora.sensors.camera.front_arm_pose import FrontArmPose, depth_landmarks
+from aurora.simulation.interactive.settings import LOWERED_POSE_DEG
 
 WINDOW = "AURORA | Robot video and arm twin"
 

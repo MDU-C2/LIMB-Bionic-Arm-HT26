@@ -204,6 +204,20 @@ def build_pipeline(dai, use_depth: bool = False, *, mode=None):
         raise
 
 
+def open_camera(stack, *, stereo, mode=None):
+    configure_depthai_runtime()
+    import depthai as dai
+
+    pipeline, rgb, depth = build_pipeline(dai, use_depth=stereo, mode=mode)
+    pipeline.start()
+    stack.callback(pipeline.stop)
+    intrinsics = None
+    if stereo:
+        calibration = pipeline.getDefaultDevice().readCalibration()
+        intrinsics = calibration.getCameraIntrinsics(dai.CameraBoardSocket.CAM_A, *FRAME_SIZE)
+    return PreviewFrames(), rgb, depth, intrinsics
+
+
 def _configure_pipeline(pipeline, dai, use_depth, mode=None):
     stereo_size = (640, 480) if mode == "high-accuracy" else DEPTH_SIZE
     # Native 480p with both filters outruns paired delivery at 25 Hz on OAK-D Lite.

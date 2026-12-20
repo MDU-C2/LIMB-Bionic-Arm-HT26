@@ -4,7 +4,6 @@
 import argparse
 import math
 import struct
-import sys
 import time
 import tkinter as tk
 from queue import Empty, SimpleQueue
@@ -23,16 +22,15 @@ from aurora.robot.can_protocol import (
     FINGER_POSES,
     JOG_STEP_DEG,
     MAX_ABS_TARGET_DEG,
+    MAX_JOINT_SPEED_DPS,
     MAX_TRAVEL_DEG,
-    ONE_SIDED_ARM_AXES,
     MOTOR_AXES,
     ONE_SIDED_ARM_AXES,
     POSE_PROTOCOL_VERSION,
     SERVO_AXES,
-    SERVO_LIMITS,
     SERVO_JOG_PROTOCOL_VERSION,
+    SERVO_LIMITS,
     SERVO_PWM_RANGE,
-    BenchMotion,
     axis_sign,
     check_operator_arm_target,
     from_can_angle,
@@ -43,10 +41,18 @@ from aurora.robot.can_protocol import (
     servo_payload,
     to_can_angle,
 )
-from aurora.robot.orin_connection import RemoteBench
+from aurora.robot.manual_homing import HomingPanel, checked_offsets
+from aurora.robot.mug_home import save_home
+from aurora.robot.orin_connection import RemoteBench, add_live_arguments
+from aurora.robot.pose_review import ask_reference, memory_window
+from aurora.robot.servo_angles import PWM_JOG_US, PWM_TOLERANCE_US, angle_from_pwm, pwm_from_angle
 from aurora.robot.ssh_password import read_password
 from aurora.robot.taught_limits import (
-    arm_bounds, check_arm_target, check_servo_target, load_profile, save_range,
+    arm_bounds,
+    check_arm_target,
+    check_servo_target,
+    load_profile,
+    save_range,
     servo_angle_bounds,
 )
 
@@ -70,31 +76,23 @@ def read_number(value, name):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--live", action="store_true")
-    p.add_argument("--channel", default="can0")
-    p.add_argument("--host", default="")
-    p.add_argument("--password-stdin", action="store_true", help=argparse.SUPPRESS)
+    add_live_arguments(p)
     p.add_argument("--verified", nargs="+", choices=tuple(MOTOR_AXES), default=[])
     p.add_argument("--feedback", choices=("measured", "estimated"), default="estimated")
     p.add_argument("--manual-zero", action="store_true", help="Use a manually chosen estimated zero")
     a = p.parse_args()
-    if a.live and not a.host:
+    if a.live and not a.host.strip():
         p.error("Live motion requires an Orin SSH host and the motion-session firmware.")
     if a.live and not a.verified:
         p.error("Live mode requires --verified with bench-validated axes.")
-    if a.live and set(a.verified) & SERVO_AXES.keys() and not a.host:
-        p.error("Use an Orin SSH host for timed servo control.")
     if a.manual_zero and (not a.live or a.feedback != "estimated"):
         p.error("--manual-zero requires estimated live feedback.")
-    if a.password_stdin and not (a.live and a.host):
+    if a.password_stdin and not a.live:
         p.error("A password requires a live connection to Orin.")
     root = tk.Tk()
     root.title("AURORA | Motor controls")
     root.resizable(False, True)
-    bus = None
-    can = None
     remote = None
-    remote_mode = bool(a.live and a.host)
     password = None
     if a.live:
         if not a.manual_zero and not messagebox.askyesno(
@@ -104,12 +102,7 @@ def main():
             root.destroy()
             return
         try:
-            if remote_mode:
-                password = read_password() if a.password_stdin else None
-            else:
-                import can
-
-                bus = can.Bus(interface="socketcan", channel=a.channel, bitrate=1_000_000)
+            password = read_password() if a.password_stdin else None
         except Exception as exc:
             messagebox.showerror("CAN unavailable", str(exc), parent=root)
             root.destroy()
@@ -127,8 +120,6 @@ def main():
         taught = load_profile(a.host, a.channel) if a.live else {}
     except (ValueError, OSError) as exc:
         messagebox.showerror("Robot limits unavailable", str(exc), parent=root)
-        if bus is not None:
-            bus.shutdown()
         root.destroy()
         return
     servo_readings = {}
@@ -137,6 +128,8 @@ def main():
     pending_stops = set()
     travel_setting = tk.StringVar(value=f"{MAX_ABS_TARGET_DEG:g}")
     speed_setting = tk.StringVar(value=f"{DEFAULT_JOINT_SPEED_DPS:g}")
+    speed_caps = {key: MAX_JOINT_SPEED_DPS for key in AXES}
+    memory_status = tk.StringVar(value="Unknown • Check physical marks before enabling")
     header = ttk.Frame(root)
     header.grid(row=0, column=0, columnspan=6, sticky="ew", padx=8, pady=10)
     title = "Live motor controls" if a.live else "Motor controls preview"
@@ -156,7 +149,7 @@ def main():
     status = tk.StringVar(
         value=(
             "Connecting to Orin..."
-            if remote_mode
+            if a.live
             else "Use the jog buttons or enter absolute targets."
         )
     )
@@ -170,12 +163,13 @@ def main():
     log.configure(yscrollcommand=log_scroll.set)
     readiness = tk.StringVar()
     active = {}
-    local_motion = {}
     jog_buttons = {}
     hand_buttons = []
     remote_ready = False
     motion_session_state = "disabled"
     enable_motion_button = None
+    homing = home_button = None
+    home_supported = not a.live
     elbow_state = None
     elbow_steps = None
     remote_version = 0
@@ -192,7 +186,7 @@ def main():
     control_commands = SimpleQueue()
     enable_ctrl_break_as_interrupt(
         stdin_stop=True, on_stop=closing.set,
-        on_command=control_commands.put if remote_mode else None,
+        on_command=control_commands.put if a.live else None,
     )
 
     def write(s):
@@ -210,27 +204,8 @@ def main():
                   else from_can_angle(key, raw_target, zero=zero_offsets.get(key, 0)))
         write(f"{label}: {verb} {target:.2f}° at {speed:g}°/s (CAN 0x{ident:03X}, {raw_target:.2f}°).")
 
-    def send(key, data, **limits):
-        ident = MOTOR_AXES[key][1 if data else 2]
-        if remote:
-            if data:
-                target, speed = struct.unpack("<ff", data)
-                remote.send("move", axis=key, target=target, speed=speed, **limits)
-            else:
-                remote.send("stop", axis=key)
-        elif bus is not None:
-            bus.send(
-                can.Message(arbitration_id=ident, data=data, is_extended_id=False), timeout=0.1
-            )
-        label = MOTOR_AXES[key][0]
-        if data:
-            target, speed = struct.unpack("<ff", data)
-            log_target(key, target, speed, "requested")
-        else:
-            write(f"{label}: STOP requested (CAN 0x{ident:03X}).")
-
     def stop(keys):
-        if remote_mode and not remote_ready:
+        if a.live and not remote_ready:
             return
         requested = False
         failed = []
@@ -241,11 +216,13 @@ def main():
                 continue
             requested = True
             try:
-                send(key, b"")
+                if remote:
+                    remote.send("stop", axis=key)
+                label, _, ident, _ = MOTOR_AXES[key]
+                write(f"{label}: STOP requested (CAN 0x{ident:03X}).")
                 if a.manual_zero and remote:
                     pending_stops.add(key)
                 active.pop(key, None)
-                local_motion.pop(key, None)
             except Exception as exc:
                 failed.append(key)
                 write(f"STOP TX FAILED {key}: {exc}")
@@ -270,7 +247,7 @@ def main():
         label = AXES[key][0]
         if key not in a.verified:
             raise ValueError(f"{label} is not enabled for this bench session.")
-        if remote_mode and not remote_ready:
+        if a.live and not remote_ready:
             raise ValueError(remote_problem or "Connecting to Orin.")
         if a.manual_zero and remote and remote_version < BENCH_PROTOCOL_VERSION:
             raise ValueError("Update the offline Orin kit to enable motion.")
@@ -291,8 +268,8 @@ def main():
         return not (active or pending_stops or held_jogs or servo_jogs_pending)
 
     def servo_output_angle(key, pulse, lower, upper):
-        scale = SERVO_LIMITS[key][0] / (upper - lower)
-        return min(SERVO_LIMITS[key][0], max(0.0, (upper - pulse) * scale))
+        angle = angle_from_pwm(key, pulse, lower, upper)
+        return min(SERVO_LIMITS[key][0], max(0.0, angle))
 
     def zero_pose():
         if not can_zero_arm():
@@ -333,7 +310,6 @@ def main():
 
     def complete(key, angle):
         active.pop(key, None)
-        local_motion.pop(key, None)
         relative = from_can_angle(key, angle, zero=zero_offsets.get(key, 0))
         status.set(f"{AXES[key][0]} reached {relative:.2f}° ({a.feedback} feedback).")
 
@@ -347,7 +323,7 @@ def main():
             travel > MAX_ABS_TARGET_DEG or speed_limit > DEFAULT_JOINT_SPEED_DPS
         ):
             raise ValueError("Update the Orin helper before increasing arm limits.")
-        return {"travel": travel, "speed_limit": speed_limit}
+        return {"travel": travel, "speed_limit": min(speed_limit, speed_caps[key])}
 
     def calibrated_arm_reference(key):
         if key not in calibration_reference:
@@ -355,7 +331,9 @@ def main():
         return calibration_reference[key]
 
     def require_motion_session():
-        if remote_mode and motion_session_state != "enabled":
+        if homing:
+            raise ValueError("Manual homing is open. Normal commands are locked.")
+        if a.live and motion_session_state != "enabled":
             raise ValueError("Confirm the reference pose and select Enable motion first.")
 
     def arm_command(key, target, speed, angle, limits):
@@ -381,14 +359,13 @@ def main():
                 if remote and remote_version < ADJUSTABLE_LIMITS_PROTOCOL_VERSION:
                     limits = {}
                 if a.live:
-                    now = time.monotonic()
-                    active[key] = now + timeout + (0.5 if remote else 0)
-                    if bus is not None:
-                        local_motion[key] = BenchMotion(fresh_angle(key), target, now, timeout)
+                    active[key] = time.monotonic() + timeout + 0.5
                 if grouped:
                     pose.append({"axis": key, "target": target, "speed": speed, **limits})
                 else:
-                    send(key, data, **limits)
+                    if remote:
+                        remote.send("move", axis=key, target=target, speed=speed, **limits)
+                    log_target(key, target, speed, "requested")
                 if use_entered_targets:
                     fields[key][2].set("")
                 if not a.live:
@@ -398,9 +375,8 @@ def main():
                         fields[key][1].set(f"{target:.2f} (preview)")
             if grouped:
                 remote.send("pose", targets=pose)
-                for key, data, _, _ in commands:
-                    target, speed = struct.unpack("<ff", data)
-                    log_target(key, target, speed, "submitted")
+                for command in pose:
+                    log_target(command["axis"], command["target"], command["speed"], "submitted")
         except Exception as exc:
             write(f"TX failed: {exc}")
             stop(list(active))
@@ -463,17 +439,17 @@ def main():
         if expanded_pwm.get() and teaching_axis == key:
             lower, upper = SERVO_PWM_RANGE
         if key in servo_zero_offsets and key != "wrist":
-            span = servo_readings[key][2] - servo_readings[key][1]
-            zero_pulse = servo_readings[key][2] - servo_zero_offsets[key] * span / SERVO_LIMITS[key][0]
+            zero_pulse = pwm_from_angle(key, servo_zero_offsets[key], *servo_readings[key][1:3])
             upper = min(upper, math.floor(zero_pulse))
-            if direction > 0 and pulse + 10 > upper:
+            if direction > 0 and pulse + PWM_JOG_US > upper:
                 return False
         if key in taught and teaching_axis != key:
             lower, upper = max(lower, taught[key][0]), min(upper, taught[key][1])
-            # A jog adds 10 µs to the reported pulse.
-            return pulse + 10 <= upper if direction > 0 else pulse - 13 >= lower
+            if direction > 0:
+                return pulse + PWM_JOG_US <= upper
+            return pulse - PWM_JOG_US - PWM_TOLERANCE_US >= lower
         # LEDC's 13-bit counter quantizes the displayed pulse by a few microseconds.
-        return pulse < upper - 3 if direction > 0 else pulse > lower + 3
+        return pulse < upper - PWM_TOLERANCE_US if direction > 0 else pulse > lower + PWM_TOLERANCE_US
 
     def jog(key, direction):
         if key in SERVO_AXES:
@@ -494,9 +470,9 @@ def main():
                     held_jogs.pop(key, None)
                     status.set(str(error))
             else:
-                pulse = servo_readings.get(key, (1500,))[0] + direction * 10
-                servo_readings[key] = (min(2500, max(500, pulse)), 500, 2500, time.monotonic())
-                show_servo_pwm(key, *servo_readings[key][:3])
+                pulse = servo_readings.get(key, (1500,))[0] + direction * PWM_JOG_US
+                low, high = SERVO_PWM_RANGE
+                show_servo_pwm(key, min(high, max(low, pulse)), low, high)
             update_start_button()
             return
         try:
@@ -578,27 +554,17 @@ def main():
         )
         cb.grid(row=row, column=0, sticky="w", padx=8, pady=2)
         ttk.Label(root, textvariable=current).grid(row=row, column=1)
-        entry_state = "normal" if enabled else "disabled"
-        target_entry = tk.Entry(
-            root,
-            textvariable=target,
-            width=12,
-            state=entry_state,
-            takefocus=enabled,
-            highlightthickness=1,
-            highlightbackground="#aeb8c6",
-            highlightcolor="#2760aa",
-        )
-        speed_entry = tk.Entry(
-            root,
-            textvariable=speed,
-            width=12,
-            state=entry_state,
-            takefocus=enabled,
-            highlightthickness=1,
-            highlightbackground="#aeb8c6",
-            highlightcolor="#2760aa",
-        )
+        for column, variable in enumerate((target, speed), start=2):
+            entry = tk.Entry(
+                root, textvariable=variable, width=12, takefocus=enabled,
+                state="normal" if enabled else "disabled", highlightthickness=1,
+                highlightbackground="#aeb8c6", highlightcolor="#2760aa",
+            )
+            entry.grid(row=row, column=column, padx=8)
+            if enabled:
+                entry.bind("<Button-1>", lambda event: event.widget.focus_set())
+                entry.bind("<Return>", lambda _, k=key: start_axis(k))
+                entry.bind("<KP_Enter>", lambda _, k=key: start_axis(k))
         jog_row = ttk.Frame(root)
         jog_row.grid(row=row, column=4, padx=8)
         jog_buttons[key] = {}
@@ -616,16 +582,8 @@ def main():
             button.pack(side="left", padx=2)
             jog_buttons[key][direction] = button
         stop_button = ttk.Button(root, text="Stop", command=lambda k=key: stop([k]))
-        target_entry.grid(row=row, column=2, padx=8)
-        speed_entry.grid(row=row, column=3, padx=8)
         stop_button.grid(row=row, column=5, padx=8)
-        if enabled:
-            target_entry.bind("<Button-1>", lambda event: event.widget.focus_set())
-            speed_entry.bind("<Button-1>", lambda event: event.widget.focus_set())
-            for entry in (target_entry, speed_entry):
-                entry.bind("<Return>", lambda _, k=key: start_axis(k))
-                entry.bind("<KP_Enter>", lambda _, k=key: start_axis(k))
-        else:
+        if not enabled:
             for widget in (cb, stop_button):
                 widget.state(["disabled"])
         fields[key] = selected, current, target, speed
@@ -733,19 +691,23 @@ def main():
         return "break"
 
     def update_start_button():
+        if home_button is not None:
+            allowed = (home_supported and (not a.live or remote_ready) and homing is None
+                       and motion_session_state == "disabled" and teaching_axis is None and can_zero_arm())
+            home_button.state(["!disabled"] if allowed else ["disabled"])
         if reconnect_button is not None:
             reconnect_button.state(
                 ["!disabled"] if remote is None and pause_token is None else ["disabled"]
             )
         if enable_motion_button is not None:
             enable_motion_button.configure(text="Disable motion" if motion_session_state == "enabled" else "Enable motion")
-            enable_motion_button.state(["!disabled"] if remote_ready and motion_session_state != "enabling" else ["disabled"])
-        if remote_mode:
+            enable_motion_button.state(["!disabled"] if remote_ready and motion_session_state != "enabling" and not homing else ["disabled"])
+        if a.live:
             hand_state = ["!disabled"] if motion_session_state == "enabled" and remote_version >= POSE_PROTOCOL_VERSION else ["disabled"]
             for button in hand_buttons:
                 button.state(hand_state)
         if zero_button is not None:
-            enabled = can_zero_arm() and bool(available_offsets() or servo_readings)
+            enabled = not homing and can_zero_arm() and bool(available_offsets() or servo_readings)
             zero_button.state(["!disabled"] if enabled else ["disabled"])
         for key, buttons in jog_buttons.items():
             for direction, button in buttons.items():
@@ -779,17 +741,20 @@ def main():
         submit(commands)
         update_start_button()
 
+    def forget_stale_arm(key):
+        if key in active:
+            stop([key])
+        zero_offsets.pop(key, None)
+        calibration_reference.pop(key, None)
+        draft_limits.pop(key, None)
+        arm_steps.pop(key, None)
+        held_jogs.pop(key, None)
+
     def show_angle(key, value):
         now = time.monotonic()
         previous = readings.get(key)
-        if previous is not None and now - previous[1] > FEEDBACK_TIMEOUT:
-            if key in active:
-                stop([key])
-            zero_offsets.pop(key, None)
-            calibration_reference.pop(key, None)
-            draft_limits.pop(key, None)
-            arm_steps.pop(key, None)
-            held_jogs.pop(key, None)
+        if a.live and previous is not None and now - previous[1] > FEEDBACK_TIMEOUT:
+            forget_stale_arm(key)
             message = f"{AXES[key][0]}: CAN feedback returned."
             write(message)
             status.set(message)
@@ -805,9 +770,6 @@ def main():
         elif key == "elbow" and elbow_steps is not None:
             reference += f" · {axis_sign(key) * elbow_steps:+d} steps from boot"
         fields[key][1].set(f"{display:.2f}°{reference}")
-        motion = local_motion.get(key)
-        if motion is not None and motion.reached(value, now):
-            complete(key, value)
 
     def show_servo_pwm(key, pulse, lower, upper):
         pending = servo_jogs_pending.get(key)
@@ -823,7 +785,12 @@ def main():
 
     def clear_remote_motion():
         nonlocal remote_ready, remote_version, elbow_state, elbow_steps, motion_session_state
+        nonlocal home_supported
+        home_supported = False
+        if homing:
+            finish_homing(None)
         motion_session_state = "disabled"
+        memory_status.set("Unknown • Check the reference after reconnecting")
         elbow_state = None
         elbow_steps = None
         remote_ready = False
@@ -840,7 +807,6 @@ def main():
         held_jogs.clear()
         pending_stops.clear()
         active.clear()
-        local_motion.clear()
         servo_readings.clear()
         servo_jogs_pending.clear()
         expanded_pwm.set(False)
@@ -891,15 +857,19 @@ def main():
 
     def read_remote():
         nonlocal remote_ready, remote_version, remote_reported_fault, elbow_state, elbow_steps, motion_session_state
+        nonlocal home_supported
         exited = remote.process.poll() is not None
         for event in remote.drain(child_exited=exited):
             kind = event["event"]
             if kind == "ready":
+                home_supported = event.get("manual_homing") is True
                 remote_ready = True
                 remote_version = event.get("version", 0)
                 stream.supported = event.get("streaming") is True
                 can_state = event.get("can_state", "ERROR-ACTIVE")
                 write(f"Orin connected. CAN {can_state}.")
+                if remote.memory.previous:
+                    write("Joint memory found. Review the saved outputs and physical marks before enabling.")
                 if can_state != "ERROR-ACTIVE":
                     status.set(f"CAN is {can_state}. Listening for feedback while CAN recovers.")
                 elif a.manual_zero and remote_version >= BENCH_PROTOCOL_VERSION:
@@ -910,6 +880,17 @@ def main():
                     )
                 else:
                     status.set("Connected to Orin.")
+            elif kind.startswith("home_"):
+                if homing and kind == "home_complete":
+                    finish_homing(event["offsets"], event)
+                elif kind == "home_cancelled":
+                    if homing:
+                        finish_homing(None)
+                    if event.get("message"):
+                        status.set(event["message"])
+                        write(event["message"])
+                elif homing:
+                    homing.observe(event)
             elif kind == "motion_session":
                 motion_session_state = event["state"]
                 messages = {
@@ -993,6 +974,15 @@ def main():
                 write(event.get("message", str(event)))
         if exited:
             raise OSError("Orin connection closed.")
+        memory = remote.memory
+        memory.set_calibration(zero_offsets, servo_zero_offsets, calibration_reference, taught, speed_caps)
+        if not memory.error and homing:
+            memory_status.set("Manual homing • Normal targets locked")
+        elif (not memory.error and not memory.confirmed and motion_session_state == "disabled"
+              and AXES.keys() <= calibration_reference.keys()):
+            memory_status.set("Arm reference set for this panel • Normal motion disabled")
+        else:
+            memory_status.set(memory.error or f"{memory.status} • {memory.reason}")
         if remote_ready and remote.process.poll() is None:
             remote.heartbeat()
 
@@ -1002,27 +992,9 @@ def main():
             close()
             return
         apply_control_commands()
-        if remote or bus:
+        if remote:
             try:
-                if remote:
-                    read_remote()
-                else:
-                    for _ in range(100):
-                        msg = bus.recv(timeout=0)
-                        if msg is None:
-                            break
-                        if (
-                            msg.is_extended_id
-                            or msg.is_remote_frame
-                            or msg.is_error_frame
-                            or len(msg.data) != 4
-                        ):
-                            continue
-                        for key, (_, _, _, report) in AXES.items():
-                            if msg.arbitration_id == report:
-                                (value,) = struct.unpack("<f", msg.data)
-                                if math.isfinite(value):
-                                    show_angle(key, value)
+                read_remote()
                 now = time.monotonic()
                 for key, (_, _, _, stamp) in list(servo_readings.items()):
                     if now - stamp > FEEDBACK_TIMEOUT:
@@ -1044,13 +1016,7 @@ def main():
                             _, _, _, report = AXES[key]
                             write(f"{AXES[key][0]}: no fresh CAN feedback (0x{report:03X}).")
                             current.set("STALE")
-                        if key in active:
-                            stop([key])
-                        zero_offsets.pop(key, None)
-                        calibration_reference.pop(key, None)
-                        draft_limits.pop(key, None)
-                        arm_steps.pop(key, None)
-                        held_jogs.pop(key, None)
+                        forget_stale_arm(key)
                 expired = [key for key, deadline in active.items() if now >= deadline]
                 if expired:
                     for key in expired:
@@ -1059,21 +1025,18 @@ def main():
                     write("Timed out waiting for " + ", ".join(MOTOR_AXES[key][0] for key in expired))
             except Exception as exc:
                 write(f"RX error: {exc}")
-                if remote:
-                    motion_pending = bool(active or pending_stops)
-                    remote.shutdown()
-                    remote = None
-                    clear_remote_motion()
-                    if remote_reported_fault:
-                        status.set(f"Orin responded: {exc}")
-                        remote_problem = "Check CAN feedback, then use Reconnect Orin."
-                    else:
-                        status.set(str(exc))
-                        remote_problem = "Use Reconnect Orin after checking CAN status."
-                    if motion_pending:
-                        remote_problem = "Verify that the arm stopped. Use the physical cutoff if needed."
+                motion_pending = bool(active or pending_stops)
+                remote.shutdown()
+                remote = None
+                clear_remote_motion()
+                if remote_reported_fault:
+                    status.set(f"Orin responded: {exc}")
+                    remote_problem = "Check CAN feedback, then use Reconnect Orin."
                 else:
-                    stop(list(active))
+                    status.set(str(exc))
+                    remote_problem = "Use Reconnect Orin after checking CAN status."
+                if motion_pending:
+                    remote_problem = "Verify that the arm stopped. Use the physical cutoff if needed."
         now = time.monotonic()
         for key, (direction, trigger, next_at) in list(held_jogs.items()):
             if key in stream.started:
@@ -1082,7 +1045,14 @@ def main():
                 held_jogs[key] = direction, trigger, now + 0.25
                 jog(key, direction)
         update_start_button()
-        root.after(40 if stream.started else 100, poll)
+        root.after(35 if homing or stream.started else 100, poll)
+
+    def enable_checked(connection):
+        if not homing and remote is connection and remote_ready and motion_session_state == "disabled":
+            try:
+                remote.send("enable_motion", reference_confirmed=True)
+            except OSError as error:
+                status.set(str(error))
 
     def toggle_motion():
         if remote is None or not remote_ready:
@@ -1091,17 +1061,15 @@ def main():
             if motion_session_state == "enabled":
                 clear_holds()
                 remote.send("disable_motion")
-            elif motion_session_state == "disabled" and messagebox.askyesno(
-                "Enable motion",
-                "Confirm the supported arm is at its reference pose, the area is clear, and the physical cutoff is available. "
-                "The first enable after hand ESP32 boot applies the configured hand and wrist pose.",
-                parent=root,
-            ):
-                remote.send("enable_motion")
+            elif motion_session_state == "disabled":
+                ask_reference(root, remote, enable_checked)
         except OSError as error:
             status.set(str(error))
 
     def stop_all():
+        if homing:
+            homing.cancel()
+            return
         stop(a.verified if a.live else MOTOR_AXES)
         if remote is not None and motion_session_state == "enabled":
             try:
@@ -1109,7 +1077,74 @@ def main():
             except OSError as error:
                 status.set(str(error))
 
-    if remote_mode:
+    def finish_homing(offsets, event=None):
+        nonlocal homing
+        dialog, homing = homing, None
+        dialog.win.destroy()
+        if dialog.started:
+            for key in AXES:
+                zero_offsets.pop(key, None)
+                calibration_reference.pop(key, None)
+                draft_limits.pop(key, None)
+        message = "Homing cancelled. No new reference confirmed."
+        if offsets is not None:
+            try:
+                values = checked_offsets(offsets, readings, time.monotonic()) if a.live else offsets
+            except ValueError as exc:
+                message = str(exc)
+            else:
+                zero_offsets.update(values)
+                calibration_reference.update(values)
+                message = "Arm reference confirmed. "
+                if a.live:
+                    count = len(AXES.keys() & taught.keys())
+                    message += f"Saved limits loaded for {count}/4 arm joints. "
+                    if count < len(AXES):
+                        message += "Use Teach limits for missing ranges. "
+                    try:
+                        save_home(a.host, a.channel, event, dialog.limits)
+                    except (OSError, ValueError) as exc:
+                        message += f"Mug playback blocked: {exc}"
+                    else:
+                        message += "Mug reference saved. Close Motor controls without enabling for mug playback."
+                    message += " Motion disabled. Check the hand before Enable motion."
+                else:
+                    message += "Preview only."
+        for key in AXES:
+            if key in readings:
+                raw, _ = readings[key]
+                fields[key][1].set(f"{from_can_angle(key, raw, zero=zero_offsets.get(key, 0)):.2f}°"
+                                   + ("" if key in zero_offsets else " (boot)"))
+        status.set(message)
+        write(message)
+        update_start_button()
+
+    def open_homing():
+        nonlocal homing
+        if (homing or not home_supported or teaching_axis is not None or not can_zero_arm()
+                or motion_session_state != "disabled" or root.children.get("check_reference")
+                or (a.live and (not remote_ready or not remote or remote.memory.confirmed))):
+            status.set("Close other dialogs and disable normal motion before manual homing.")
+            return
+        try:
+            limits = {key: arm_limits(key) for key in AXES}
+            if a.live:
+                for key in AXES:
+                    live_angle(key)
+                    current_step_scale(key)
+            else:
+                for key in AXES:
+                    readings.setdefault(key, (0., time.monotonic()))
+        except ValueError as exc:
+            status.set(str(exc))
+            return
+        clear_holds()
+        for row in fields.values():
+            row[2].set("")
+        homing = HomingPanel(root, remote, limits, readings, taught, finish_homing)
+        update_start_button()
+
+    if a.live:
         enable_motion_button = ttk.Button(header, text="Enable motion", command=toggle_motion)
         enable_motion_button.pack(side="right", padx=(12, 0))
         reconnect_button = ttk.Button(header, text="Reconnect Orin", command=reconnect)
@@ -1117,6 +1152,9 @@ def main():
     if a.manual_zero:
         zero_button = ttk.Button(header, text="Set current pose as 0°", command=zero_pose)
         zero_button.pack(side="right", padx=(12, 0))
+    if not a.live or (a.manual_zero and AXES.keys() <= set(a.verified)):
+        home_button = ttk.Button(header, text="Manual homing…", command=open_homing)
+        home_button.pack(side="left", padx=12)
     start_button = ttk.Button(
         root, text="SEND ENTERED TARGETS" if use_entered_targets else "START SELECTED", command=start
     )
@@ -1146,7 +1184,7 @@ def main():
         ):
             expanded_pwm.set(False)
         status.set("PWM calibration range: 500–2500 µs." if expanded_pwm.get()
-                   else "PWM jog uses the calibrated range shown in each row.")
+                   else "PWM jog uses the controller limits for each servo.")
         update_start_button()
 
     def toggle_step_mode():
@@ -1160,7 +1198,43 @@ def main():
 
     units = ttk.Frame(root)
     units.grid(row=controls_row + 2, column=0, columnspan=6, sticky="ew", padx=8, pady=4)
-    if a.live and remote_mode:
+    ttk.Button(units, text="Joint memory…", command=lambda: memory_window(
+        root, remote.memory if remote else None
+    )).pack(side="right", padx=4)
+    if a.live:
+        def edit_speed_caps():
+            clear_holds()
+            dialog = tk.Toplevel(root)
+            dialog.title("Manual speed caps")
+            ttk.Label(dialog, text="The lower of the global and joint caps applies (°/s).").grid(
+                row=0, columnspan=2, padx=14, pady=10)
+            values = {}
+            for row, key in enumerate(AXES, 1):
+                ttk.Label(dialog, text=AXES[key][0]).grid(row=row, column=0, sticky="w", padx=14)
+                values[key] = tk.StringVar(value=f"{speed_caps[key]:g}")
+                ttk.Entry(dialog, width=8, textvariable=values[key]).grid(row=row, column=1, pady=3)
+            note = tk.StringVar(value="Set caps before homing to use them for mug playback.")
+            ttk.Label(dialog, textvariable=note).grid(row=5, columnspan=2, pady=8)
+
+            def apply():
+                if active or held_jogs or pending_stops:
+                    note.set("Wait until all joints are stationary.")
+                    return
+                try:
+                    speed_caps.update({k: joint_limits(k, 1, read_number(v.get(), "a cap"))[1]
+                                       for k, v in values.items()})
+                except ValueError as exc:
+                    note.set(str(exc))
+                    return
+                dialog.destroy()
+                update_start_button()
+
+            ttk.Button(dialog, text="Apply", command=apply).grid(row=6, columnspan=2, pady=8)
+
+        ttk.Button(units, text="Joint caps…", command=edit_speed_caps).pack(side="right")
+        ttk.Label(root, textvariable=memory_status, wraplength=800).grid(
+            row=controls_row + 8, column=0, columnspan=6, pady=(0, 5))
+
         def toggle_continuous():
             if continuous.get() and step_mode.get():
                 step_mode.set(False)
@@ -1309,8 +1383,8 @@ def main():
                     maximum_angle = SERVO_LIMITS[key][0]
                     if not 0 <= zero + minimum < zero + maximum <= maximum_angle:
                         raise ValueError("These endpoints are outside the servo’s configured output range.")
-                    scale = (high - low) / maximum_angle
-                    bounds = high - (zero + maximum) * scale, high - (zero + minimum) * scale
+                    bounds = (pwm_from_angle(key, zero + maximum, low, high),
+                              pwm_from_angle(key, zero + minimum, low, high))
                 taught[key] = save_range(a.host, a.channel, key, *bounds)
                 draft.pop(key, None)
                 display()
@@ -1357,6 +1431,10 @@ def main():
     pressed_keys = set()
 
     def on_key_press(event):
+        if homing:
+            if event.keysym == "Escape":
+                homing.cancel()
+            return "break"
         if event.keysym == "Escape":
             stop(a.verified if a.live else MOTOR_AXES)
             return "break"
@@ -1399,17 +1477,14 @@ def main():
     update_start_button()
 
     def close():
+        if homing:
+            homing.cancel()
         if remote:
             remote.shutdown()
-        elif bus:
-            try:
-                stop(tuple(active))
-            finally:
-                bus.shutdown()
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", close)
-    if remote_mode:
+    if a.live:
         root.after_idle(reconnect)
     root.after_idle(root.focus_force)
     root.after(100, poll)

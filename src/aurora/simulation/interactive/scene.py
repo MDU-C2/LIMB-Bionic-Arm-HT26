@@ -90,7 +90,8 @@ class SceneMixin:
         self.initialize_table()
 
         # Cup starts on the table's left, to the right of the left shoulder.
-        margin = TARGET_RADIUS_M + 0.01
+        radius = getattr(self.args, "target_radius_m", TARGET_RADIUS_M)
+        margin = radius + 0.01
         self.target_start_position = [
             max(self.table_bounds[0][0] + margin, -0.20),
             max(self.table_bounds[0][1] + margin, min(self.table_bounds[1][1] - margin, 0.60)),
@@ -103,7 +104,7 @@ class SceneMixin:
         ]
         destination_visual = p.createVisualShape(
             p.GEOM_CYLINDER,
-            radius=TARGET_RADIUS_M + 0.005,
+            radius=radius + 0.005,
             length=0.001,
             rgbaColor=[0.18, 0.65, 0.35, 0.65],
         )
@@ -116,12 +117,12 @@ class SceneMixin:
         self.target_start_orientation = p.getQuaternionFromEuler([0, 0, 0])
         cup_collision_shape = p.createCollisionShape(
             shapeType=p.GEOM_CYLINDER,
-            radius=TARGET_RADIUS_M,
+            radius=radius,
             height=TARGET_HEIGHT_M,
         )
         cup_visual_shape = p.createVisualShape(
             shapeType=p.GEOM_CYLINDER,
-            radius=TARGET_RADIUS_M,
+            radius=radius,
             length=TARGET_HEIGHT_M,
             rgbaColor=[0.9, 0.12, 0.08, 1.0],
         )
@@ -143,7 +144,7 @@ class SceneMixin:
             (center_x + width / 2, center_y + depth / 2, TABLE_TOP_HEIGHT_M),
         )
         leg_half_width = 0.02
-        leg_height = TABLE_TOP_HEIGHT_M - TABLE_THICKNESS_M - GROUND_HEIGHT_M
+        leg_height = getattr(self.args, "table_height_m", TABLE_TOP_HEIGHT_M - GROUND_HEIGHT_M) - TABLE_THICKNESS_M
         sizes = [[width / 2, depth / 2, TABLE_THICKNESS_M / 2]]
         centers = [[center_x, center_y, TABLE_TOP_HEIGHT_M - TABLE_THICKNESS_M / 2]]
         for x_sign in (-1, 1):
@@ -153,7 +154,7 @@ class SceneMixin:
                     [
                         center_x + x_sign * (width / 2 - leg_half_width),
                         center_y + y_sign * (depth / 2 - leg_half_width),
-                        GROUND_HEIGHT_M + leg_height / 2,
+                        TABLE_TOP_HEIGHT_M - TABLE_THICKNESS_M - leg_height / 2,
                     ]
                 )
         collision = p.createCollisionShapeArray(

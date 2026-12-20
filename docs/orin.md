@@ -121,11 +121,12 @@ without requiring an updated offline kit. Keep the ESP32s and transceivers power
 Drag the divider above **Activity** to resize it. **Open logs** opens the saved
 session logs so you can compare results from two PCs.
 The motor panel includes shoulder, elbow, wrist and fingers. Arm jog uses fresh
-angle feedback and works from the boot reference as soon as feedback arrives.
+angle feedback and requires an enabled session. For an arm away from the
+marks, use [manual homing](#manual-homing) before normal motion.
 Jogging, grouped targets and live demo waypoints use the same direction
 convention. Elbow, shoulder left/right and upper-arm rotation are inverted
-at the CAN boundary. For the wrist and fingers, the row shows the controller's current
-PWM and calibrated pulse limits. PWM is a commanded output, not measured position.
+at the CAN boundary. Wrist and finger rows show the commanded pulse width
+and its logical angle. The controller does not measure finger position.
 
 1. With `elbow_can_test` flashed and the joint disconnected from motor power,
    open **Show setup and diagnostics** and run **Elbow echo test (test firmware)**. Look for matching replies and unchanged error
@@ -139,9 +140,9 @@ PWM and calibrated pulse limits. PWM is a commanded output, not measured positio
    to connect to Orin and listen for shoulder and elbow angles. The live panel sends its CAN helper over the local SSH link. Use the
    encoder-free shoulder and elbow bench firmware, an unloaded and supported
    arm, and a physical power cutoff.
-3. Optionally click **Set current pose as 0°** with the arm stationary. This
-   sets the reference for axes with fresh feedback without moving the arm.
-   An ESP32 restart or connection loss returns the panel to the boot reference.
+3. For an existing arm calibration, use [manual homing](#manual-homing) to
+   align the marks. For initial setup, see [Teach travel limits](#teach-travel-limits).
+   A disconnect or controller restart requires a fresh reference check.
 4. Precision jog finishes the current step on release. For smooth motion, teach
    limits and confirm the reference, then choose **Continuous arm jog (hold to move)**.
    Hold a direction button or key, or hold keys for different joints together.
@@ -149,12 +150,12 @@ PWM and calibrated pulse limits. PWM is a commanded output, not measured positio
    joints. Arm speed must be at least 0.5°/s for continuous jogging. Use precision
    mode when teaching limits or working in steps. Servo controls remain separate.
    Enter an angle and press **Enter**, or click
-   **Send entered targets** to send all filled rows. **Open hand** and
-   **Close hand** send the five finger targets without requiring arm angle
-   feedback. For individual finger positions, edit the corresponding row.
-   The close preset leaves the thumb at 0° as in Christian’s demo.
-   Each servo also has **−10 µs** and **+10 µs** PWM jog buttons. **Cable calibration**
-   enables stepwise jog across the driver's 500–2500 µs electrical envelope.
+   **SEND ENTERED TARGETS** to send all filled rows. **Open hand** and
+   **Close hand** apply to enabled fingers, including the thumb. Taught
+   endpoints and the working zero constrain each finger. The wrist stays separate.
+   **+ target** increases the logical angle by reducing the PWM pulse by 10 µs.
+   **− target** increases the pulse by 10 µs. During teaching, **Use extended
+   PWM range** allows jogging within the 500–2500 µs electrical envelope.
    Release cable tension before using the wider range and use the readout to note
    endpoints. Flash the updated `robot_hand_motor_module` for PWM feedback and jog.
 
@@ -170,6 +171,130 @@ PWM and calibrated pulse limits. PWM is a commanded output, not measured positio
    joint fails to stop, use the physical cutoff. Orin attempts to send STOP
    when the desktop goes away or feedback becomes stale. Confirmation is
    at the joint. A working CAN path is required for STOP to reach the ESP32.
+
+## Manual homing
+
+Use **Robot → Practise bench controls → Manual homing…** to rehearse offline.
+The preview uses simulated angles. It never writes to the limit profile.
+
+On the physical bench, manual homing aligns the four arm steppers to the
+**same marks used to teach the limits**. This mode requires updated shoulder
+and elbow open-loop firmware with signed STEP reports, motion sessions and
+STOP replies. The panel loads the Orin helper over SSH. The wrist and fingers
+receive no enable or target during homing.
+
+1. Keep normal motion disabled. Open **Robot → Open AURORA motor panel**.
+   Close Teach limits. Wait for live feedback on all four joints.
+   Check **Arm travel** (default ±10° from boot), the global speed cap and
+   **Joint caps…**. Keep the arm supported, unloaded and clear of people and
+   obstacles. Verify the independent power cutoff using the lab procedure.
+2. Select **Manual homing…**, check the bench conditions and select
+   **Start manual homing**. The previously taught limits cannot protect the
+   unreferenced arm. Use only a verified clear path to the marks. If the
+   direction or clearance is uncertain, stop and follow the lab recovery procedure.
+3. Hold **−** or **+** on one row. The displayed angles use operator signs
+   from controller boot. Orin limits the requested speed to the lowest of
+   1°/s, the panel cap and that joint's cap. Each press allows at most 2°
+   of commanded travel, with successive targets up to 0.2° ahead.
+   Releasing, leaving the button or losing focus requests STOP.
+   Wait for the matching STOP reply and at least 0.6 s of stable step counts.
+   **Esc** or **STOP ALL • Cancel** exits without confirming a new reference.
+4. When stationary, compare all four physical marks and tick the matching
+   boxes. Moving another joint clears the checks. Select **Confirm arm reference**
+   to finish. This disarms homing and sets both the working zero and the limit
+   reference for all four joints in this Motor controls session. It preserves
+   the original saved limits. A row marked **Not taught** still needs calibration.
+5. Leave motion disabled and choose your next task. There is no need to
+   select **Set current pose as 0°** again.
+   - For [mug playback](mug-pickup.md#manual-homing-and-mug-playback), wait
+     for **Mug reference saved**, then close Motor controls without enabling.
+     Use the same computer, host and CAN interface.
+   - For manual control, check the hand and wrist before choosing **Enable
+     motion**. First activation after a hand reboot may move the servos.
+
+The boot travel cap still clips the usable range. An elbow at raw +3° with
+a taught range of 0° to 6° now accepts raw CAN targets from +3° to −3°
+because the elbow direction is inverted. The ESP32 counters stay unchanged.
+The thumbs-up demo and standalone twin slider use the firmware boot
+reference. The saved 3D preview uses the recorded arm calibration offsets.
+
+Orin rejects other motion commands during homing. It expires hold replies,
+monitors feedback and requests a stop on loss of control. STEP counts can
+miss physical errors. A STOP reply does not verify physical standstill.
+Software cannot guarantee stopping distance or replace the independent
+cutoff. If movement continues, use the cutoff. Validate direction, release,
+focus loss, travel, STOP and loss of connection in a supervised bench test
+before relying on the procedure.
+
+## Review the last joint positions
+
+Open **Joint memory…** in Motor controls or Camera arm twin. On the connected
+desktop the left column shows the previous run for the same SSH host and CAN
+interface. The right column shows incoming reports. In preview mode choose a
+saved file from `.aurora/joint-memory/` on the same PC. The filename is a hash
+of the host and interface. The file contains no SSH password.
+
+The four stepper rows show signed STEP counts, steps per degree in the saved
+file, and operator degrees from the controller boot reference. With older
+reports the row shows the CAN angle alone. The six hand rows show commanded
+PWM and its logical angle. The desktop records unselected joints too.
+Mug playback checks all four stepper counts, even for a partial plan.
+Passive reports cannot enable a board or complete a move.
+
+| State | Meaning |
+|---|---|
+| Unknown | Startup, interruption, expired feedback or lost reference. Check the physical marks before enabling. |
+| Verified | The operator confirmed the physical reference. No controller has measured the pose. |
+| Estimated | The output has changed or a move has been requested. Steps can be missed and a servo can stall. |
+
+After physical confirmation the desktop saves changed reports in the
+background, normally up to four times a second and also at motion boundaries
+and shutdown. It replaces the JSON file atomically. An unexpected power loss
+can leave the previous checkpoint. A clean exit describes the software
+session only. Check each row's time. Amber rows are from an older session.
+An interrupted run may show a partial move. Reconnecting and observing boot
+zeroes alone leaves the saved run intact.
+
+Each restart begins at **Unknown**. Check fixed and moving marks on every
+joint against the calibrated, supported reference. If the marks disagree,
+leave motion disabled and restore the reference using the lab procedure.
+Never use **Set current pose as 0°** to hide an offset. Only confirm when
+the physical reference is correct. The desktop never sends historical values
+as targets, seeds the ESP32 counters, or restores motion permission. The
+hand's existing first-enable behaviour still applies.
+
+**Simulate saved pose…** renders a read-only front and side view using the
+[calibrated joint map](arm-twin.md#physical-control). It requires a report
+for every joint from one session and angles within the model's range.
+Finger curl is an illustration of each commanded output. Inspect individual
+rows when a combined preview is unavailable.
+
+**Joint caps…** sets a separate speed cap for each manual arm joint in the
+current session. The lower of the global and individual caps applies.
+Existing servo limits and the firmware acceleration ramps remain active.
+Held control inserts an intermediate hold before a change of direction and
+requires another acknowledged input. Releasing the control still requests
+STOP. The manual panel records the working zero, calibration reference,
+taught ranges and individual caps for review. The separate taught limits
+file remains the source of travel limits.
+
+### Future encoder integration
+
+The current arm uses open-loop control. For a future independent encoder
+adapter, convert calibrated sensor readings to operator degrees relative
+to the same boot reference first. Supply a separate desktop event of this form.
+
+```json
+{"event":"encoder_sample","axis":"elbow","degrees":12.3,"age_s":0.02,"valid":true,"calibrated":true}
+```
+
+`JointMemory.observe_encoder` also accepts a host monotonic sample time
+directly. The viewer compares fresh readings within 200 ms of a step
+estimate. It reports encoder minus estimate. Missing, invalid or expired
+readings provide no position authority. The ordinary CAN angle and STEP
+reports never enter this sensor path. The current Orin adapter emits no
+encoder events. Selecting the hardware, calibrating sign, offset and gearing,
+checking timestamps, and validating closed-loop control remain future work.
 
 ## Enable motion after power-on
 
@@ -215,14 +340,17 @@ the frame or verify that the servo moved.
 
 ## Teach travel limits
 
-At your repeatable stationary pose, use **Set current pose as 0°**. This
-captures every enabled joint with current angle or PWM data. The wrist uses
-signed degree targets relative to that pose, within its configured output
-range. Zero it between the endpoints if you need both directions.
+For a new calibration, align the stationary arm with the physical marks
+and select **Set current pose as 0°**. Every enabled joint needs fresh
+feedback. The first zero establishes the arm limit reference. Later changes
+to the working zero leave that reference fixed. After [manual homing](#manual-homing)
+both arm references are already set.
+
+The wrist uses signed degree targets relative to its working zero. Choose
+a point between its endpoints if you need both directions.
 
 Open **Teach limits**, select the joint, enter **Min °** and **Max °**, and
-click **Save entered limits**. The first zero establishes the arm limit
-reference. Use **Confirm arm reference** only when the arm is at that
+click **Save entered limits**. Use **Confirm arm reference** only when the arm is at that
 reference pose. The elbow and shoulder left/right take nonnegative targets.
 The shoulder left/right still has its existing 60° boot travel cap.
 Choose an axis, jog it slowly, then use **Set min** at the negative end or
@@ -241,8 +369,7 @@ teaching servo limits. PWM jog and taught servo bounds require pulse reports.
 
 The ranges stay local to the PC and the selected Orin host and CAN interface.
 Reconfirm the arm reference after a CAN reconnect or an ESP32 reset, a stall
-or manual movement. **Set current pose as 0°** changes target coordinates
-while the calibration reference stays fixed. The configured arm travel cap
+or manual movement. The configured arm travel cap
 still applies while teaching and during normal operation. Firmware startup
 poses are unchanged. Keep the physical cutoff available.
 

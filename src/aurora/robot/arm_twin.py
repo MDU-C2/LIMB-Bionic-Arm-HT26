@@ -2,82 +2,50 @@
 """Show camera-measured motion beside simulator commands and run taught robot moves."""
 
 import argparse
+import csv
+import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-import csv
-import json
-from math import isfinite, pi
+from math import pi
 from pathlib import Path
 from threading import Event
 from time import monotonic
-import tkinter as tk
 from tkinter import ttk
 
 from aurora.recording.common import enable_ctrl_break_as_interrupt
+from aurora.robot.axis_mapping import (
+    ARM_AXES,
+    MOTOR_TO_SIM,
+    SIM_TO_MOTOR,
+    feedback_estimates,
+    load_mapping,
+    motor_target,
+    simulator_target,
+    validate_waypoint_mapping,
+)
 from aurora.robot.can_protocol import MOTOR_AXES
 from aurora.robot.mug_pickup import PickupGate
 from aurora.robot.mug_transfer import MugTransfer, load_plan
-from aurora.robot.orin_connection import RemoteBench
+from aurora.robot.orin_connection import RemoteBench, add_live_arguments
+from aurora.robot.pose_review import memory_window
+from aurora.robot.reference_check import ReturnCheck, camera_deltas
 from aurora.robot.ssh_password import read_password
 from aurora.robot.taught_limits import load_profile
 from aurora.robot.twin_overlay import CupMarker, RobotOverlay, show_fingers
 from aurora.sensors.camera.cup_detection import CupDetector
 from aurora.sensors.camera.front_arm_pose import FrontArmPose, depth_landmarks
 from aurora.sensors.camera.hand_tracking import ArmHandTracker
-from aurora.sensors.camera.oak_camera import TWIN_MODES, FRAME_SIZE, PreviewFrames, build_pipeline, configure_depthai_runtime, require_pose_model
+from aurora.sensors.camera.oak_camera import (
+    TWIN_MODES,
+    open_camera,
+    require_pose_model,
+)
 from aurora.sensors.camera.oak_tracking import analyze_frame
 from aurora.sensors.camera.rgb_arm_pose import MEASURED_AXES, POSE_AGE
 from aurora.sensors.fusion import interactive_control_targets
 from aurora.simulation.interactive.settings import LEFT_ARM_LIMITS_DEG, LOWERED_POSE_DEG
 
-
-ARM_AXES = ("shoulder_z", "shoulder_y", "shoulder_x", "elbow_x", "wrist_rotation")
-SIM_TO_MOTOR = dict(zip(ARM_AXES, ("leftright", "updown", "upper", "elbow", "wrist"), strict=True))
-MOTOR_TO_SIM = {motor: axis for axis, motor in SIM_TO_MOTOR.items()}
 CAMERA_WINDOW = "AURORA | RGB arm tracking"
-
-
-def load_mapping(path):
-    mapping = json.loads(path.read_text(encoding="utf-8-sig"))
-    return validate_mapping(mapping)
-
-
-def validate_mapping(mapping):
-    if not isinstance(mapping, dict) or set(mapping) != set(MOTOR_TO_SIM):
-        raise ValueError("Axis map needs leftright, updown, upper, elbow and wrist.")
-    for motor, settings in mapping.items():
-        limit = LEFT_ARM_LIMITS_DEG[MOTOR_TO_SIM[motor]]
-        if (not isinstance(settings, dict) or set(settings) != {"sim_zero", "sim_per_robot"}
-                or not all(type(value) in (float, int) and isfinite(value) for value in settings.values())
-                or not limit.lower <= settings["sim_zero"] <= limit.upper
-                or not 0.1 <= abs(settings["sim_per_robot"]) <= 4):
-            raise ValueError(f"{motor}: provide a valid simulator zero and signed degrees-per-degree scale.")
-    return mapping
-
-
-def motor_target(mapping, motor, angle):
-    row = mapping[motor]
-    return (angle - row["sim_zero"]) / row["sim_per_robot"]
-
-
-def simulator_target(mapping, motor, target):
-    axis = MOTOR_TO_SIM[motor]
-    row = mapping[motor]
-    value = row["sim_zero"] + target * row["sim_per_robot"]
-    limit = LEFT_ARM_LIMITS_DEG[axis]
-    if not limit.lower <= value <= limit.upper:
-        raise ValueError(f"{motor}: mapped simulator angle {value:.1f}° is outside "
-                         f"{limit.lower:g}° to {limit.upper:g}°.")
-    return value
-
-
-def validate_waypoint_mapping(mapping, waypoints):
-    for stage, targets in waypoints.items():
-        for motor in targets.keys() & MOTOR_TO_SIM.keys():
-            try:
-                simulator_target(mapping, motor, targets[motor])
-            except ValueError as error:
-                raise ValueError(f"{stage}: {error}") from error
 
 
 class TwinDisplay:
@@ -139,20 +107,6 @@ class TwinDisplay:
         if self.p.isConnected():
             self.p.disconnect()
 
-def open_camera(stack, *, stereo, mode=None):
-    configure_depthai_runtime()
-    import depthai as dai
-
-    pipeline, rgb, depth = build_pipeline(dai, use_depth=stereo, mode=mode)
-    pipeline.start()
-    stack.callback(pipeline.stop)
-    intrinsics = None
-    if stereo:
-        calibration = pipeline.getDefaultDevice().readCalibration()
-        intrinsics = calibration.getCameraIntrinsics(dai.CameraBoardSocket.CAM_A, *FRAME_SIZE)
-    return PreviewFrames(), rgb, depth, intrinsics
-
-
 def run(args, password, closing):
     import cv2
     import numpy as np
@@ -161,11 +115,13 @@ def run(args, password, closing):
     mapping = load_mapping(args.axis_map) if args.axis_map else None
     reference = ({axis: mapping[SIM_TO_MOTOR[axis]]["sim_zero"] for axis in ARM_AXES}
                  if mapping else dict(LOWERED_POSE_DEG))
-    taught = load_profile(args.host, args.channel) if args.live else {}
     center, radius, waypoints = load_plan(args.plan) if args.plan else (None, 0.07, None)
     observable_motors = {SIM_TO_MOTOR[axis] for axis in MEASURED_AXES}
-    if args.live and not waypoints and not taught.keys() & observable_motors:
-        raise ValueError("Teach shoulder up/down or elbow travel before opening RGB control.")
+    if args.live and not waypoints:
+        taught = load_profile(args.host, args.channel)
+        axes = sorted(taught.keys() & observable_motors)
+        if not axes:
+            raise ValueError("Teach shoulder up/down or elbow travel before opening RGB control.")
     if waypoints is not None:
         validate_waypoint_mapping(mapping, waypoints)
     robot_view = args.tracking_source == "robot"
@@ -210,13 +166,18 @@ def run(args, password, closing):
             pool = None if gate else stack.enter_context(ThreadPoolExecutor(max_workers=1))
             overlay = RobotOverlay(cup_detector, pool)
         labels = {}
+        estimates = {}
+        body = ttk.Frame(root, padding=12)
+        body.pack(fill="both", expand=True)
+        if args.live:
+            ttk.Label(body, text="CAN estimate / error (°)").grid(row=0, column=4, padx=7)
+            comparison = tk.StringVar()
+            ttk.Label(body, textvariable=comparison, wraplength=800).grid(row=15, column=0, columnspan=5, sticky="w")
         sliders = {}
         slider_values = {}
         status = tk.StringVar(value="Simulation only")
         camera = tk.StringVar()
         tracking_status = tk.StringVar()
-        body = ttk.Frame(root, padding=12)
-        body.pack(fill="both", expand=True)
         for column, heading in enumerate(("Joint", "Simulator target (°)", "Camera angle (°)", "Error (°)")):
             ttk.Label(body, text=heading).grid(row=0, column=column, padx=7, sticky="w")
         for row, axis in enumerate(ARM_AXES, start=1):
@@ -233,13 +194,51 @@ def run(args, password, closing):
             ttk.Label(body, textvariable=measured, width=17).grid(row=row, column=2)
             ttk.Label(body, textvariable=error, width=12).grid(row=row, column=3)
             labels[axis] = measured, error
+            if args.live:
+                estimates[axis] = tk.StringVar(value="—")
+                ttk.Label(body, textvariable=estimates[axis], width=22).grid(row=row, column=4)
 
         def report(message):
             status.set(message)
             print(message, flush=True)
 
-        from aurora.robot.twin_learning import Follow, Preview, edit_map, fit_scale
+        review = ttk.Frame(body)
+        review.grid(row=16, column=0, columnspan=5, sticky="w", pady=5)
+        ttk.Button(review, text="Joint memory…", command=lambda: memory_window(
+            root, motion.remote.memory if motion else None, mapping)).pack(side="left")
+        returns = None
+
+        def toggle_tags():
+            nonlocal returns
+            try:
+                returns = ReturnCheck(cv2) if tags.get() else None
+            except (AttributeError, cv2.error):
+                tags.set(False)
+                report("This OpenCV installation lacks AprilTag detection.")
+            record_button.configure(state="normal" if returns else "disabled", text="Set tag baseline")
+            tag_status.set("")
+
+        def record_tags():
+            if motion and motion.state != "disabled":
+                report("Disable motion and compare at the same stationary marks.")
+                return
+            try:
+                row = returns.record(monotonic(), motion.readings if motion else {})
+                record_button.configure(text="Record return")
+                report(f"Saved {row['sample']} • {row['distance_mm']} mm from baseline • "
+                       f"sample spread {row['spread_mm']} mm • {returns.path.name}")
+            except (OSError, ValueError) as error:
+                report(str(error))
+
+        if robot_view and not args.no_camera:
+            tags, tag_status = tk.BooleanVar(), tk.StringVar()
+            ttk.Checkbutton(review, text="Wrist tags", variable=tags, command=toggle_tags).pack(side="left", padx=6)
+            record_button = ttk.Button(review, text="Set tag baseline", command=record_tags, state="disabled")
+            record_button.pack(side="left")
+            ttk.Label(review, textvariable=tag_status).pack(side="left", padx=6)
+
         from aurora.robot.can_protocol import from_can_angle
+        from aurora.robot.twin_learning import Follow, Preview, edit_map, fit_scale
 
         preview = None if args.live else Preview(body, report, monotonic)
         follow = None
@@ -277,7 +276,7 @@ def run(args, password, closing):
                 if not cleared.get():
                     raise ValueError("Confirm the work area and power cutoff first.")
                 cleared.set(False)
-                motion.enable(check_plan=waypoints is not None)
+                motion.enable(check_plan=waypoints is not None, reference_confirmed=True)
             except (OSError, ValueError) as error:
                 report(str(error))
 
@@ -329,21 +328,20 @@ def run(args, password, closing):
             ttk.Button(controls, text="Capture reference pose", command=calibrate).pack(side="left", padx=3)
             cleared = tk.BooleanVar()
             ttk.Checkbutton(body, variable=cleared,
-                            text="Arm supported, area clear, power cutoff available").grid(
+                            text="Physical reference checked, arm supported, area clear, cutoff available").grid(
                 row=11, column=0, columnspan=4, sticky="w"
             )
             ttk.Label(body, text="First hand enable after boot may apply the hand startup pose.").grid(
                 row=12, column=0, columnspan=4, sticky="w"
             )
-            axes = set().union(*(row.keys() for row in waypoints.values())) if waypoints else (
-                taught.keys() & observable_motors
-            )
-            remote = RemoteBench(args.host, args.channel, sorted(axes), password=password)
-            stack.callback(remote.shutdown)
-            motion = MugTransfer(remote, waypoints or {"sim": dict.fromkeys(axes, 0.0)}, taught, report)
-            if not waypoints:
-                selected = tk.StringVar(value=sorted(axes)[0])
-                ttk.Combobox(controls, textvariable=selected, values=sorted(axes),
+            if waypoints:
+                motion = MugTransfer.connect(stack, args.host, args.channel, password, waypoints, report)
+            else:
+                remote = RemoteBench(args.host, args.channel, axes, password=password)
+                stack.callback(remote.shutdown)
+                motion = MugTransfer(remote, {"sim": dict.fromkeys(axes, 0.0)}, taught, report)
+                selected = tk.StringVar(value=axes[0])
+                ttk.Combobox(controls, textvariable=selected, values=axes,
                              state="readonly", width=10).pack(side="left", padx=3)
             ttk.Button(controls, text="Enable motion", command=enable).pack(side="left", padx=3)
             ttk.Button(controls, text="Start mug transfer" if waypoints else "Send selected joint",
@@ -424,7 +422,8 @@ def run(args, password, closing):
             file = stack.enter_context(args.log.open("x", encoding="utf-8", newline=""))
             writer = csv.writer(file)
             writer.writerow(["time_s", "camera_age_s", "fresh", "source"] + [
-                f"{kind}_{axis}_deg" for kind in ("target", "camera", "error") for axis in ARM_AXES
+                f"{kind}_{axis}_deg" for kind in ("target", "camera", "error", "can_est", "can_error")
+                for axis in ARM_AXES
             ])
 
         print("Camera arm twin ready.", flush=True)
@@ -438,6 +437,8 @@ def run(args, password, closing):
                     if robot_view:
                         image = raw.copy()
                         depth_mm = depth.depth_mm if depth is not None else None
+                        if returns:
+                            returns.observe(raw, depth_mm, intrinsics, last_frame)
                         landmarks, observation = overlay.update(raw, image, depth_mm, intrinsics)
                         last_positions = None
                         progress = "Looking for the orange arm and hand"
@@ -529,6 +530,17 @@ def run(args, password, closing):
                 camera.set(f"{source} estimate stale. Showing last pose.")
             else:
                 camera.set("Waiting for camera to find the arm.")
+            controller = feedback_estimates(motion.readings, mapping, now) if motion else {}
+            if returns:
+                tag_status.set(returns.label(now))
+            if motion:
+                residuals = camera_deltas(measured, controller, fresh)
+                values = "    ".join(f"{key} {value:+.1f}°" for key, value in residuals.items())
+                memory = motion.remote.memory
+                comparison.set(memory.error or f"{memory.status}  •  Camera − CAN estimate    {values or 'Waiting for paired readings'}")
+            can_delta = {axis: value - target_pose[axis] for axis, value in controller.items()}
+            for axis, label in estimates.items():
+                label.set(f"{controller[axis]:.1f}  /  {can_delta[axis]:+.1f}" if axis in controller else "—")
             delta = {}
             for axis, (measurement_label, error) in labels.items():
                 value = (measured or {}).get(axis)
@@ -553,7 +565,7 @@ def run(args, password, closing):
                 writer.writerow([round(now - started, 4), round(now - stamp, 4) if stamp is not None else "",
                                  int(fresh), source] + [
                     round(values[axis], 3) if axis in values else ""
-                    for values in (target_pose, (measured or {}) if fresh else {}, delta)
+                    for values in (target_pose, (measured or {}) if fresh else {}, delta, controller, can_delta)
                     for axis in ARM_AXES
                 ])
                 file.flush()
@@ -571,10 +583,7 @@ def main(argv=None):
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--no-camera", action="store_true")
-    parser.add_argument("--live", action="store_true")
-    parser.add_argument("--host", default="")
-    parser.add_argument("--channel", default="can0")
-    parser.add_argument("--password-stdin", action="store_true", help=argparse.SUPPRESS)
+    add_live_arguments(parser)
     args = parser.parse_args(argv)
     if args.video and (args.live or args.no_camera or args.log or args.tracking_source != "robot"):
         parser.error("Video replay uses robot tracking only, without physical control, preview mode or CSV.")

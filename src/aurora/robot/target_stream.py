@@ -4,7 +4,10 @@
 import math
 
 from aurora.robot.can_protocol import (
-    AXES, ONE_SIDED_ARM_AXES, payload, to_can_angle,
+    AXES,
+    ONE_SIDED_ARM_AXES,
+    payload,
+    to_can_angle,
 )
 from aurora.robot.taught_limits import arm_bounds
 
@@ -17,11 +20,13 @@ class TargetStream:
         self.pending = {}
         self.started = {}
         self.last = {}
+        self.direction = {}
 
     def forget(self, key):
         self.pending.pop(key, None)
         self.started.pop(key, None)
         self.last.pop(key, None)
+        self.direction.pop(key, None)
 
     def update(self, remote, key, now, reading, goal, speed, limits, taught, reference, zero=0.):
         if not self.supported:
@@ -46,6 +51,13 @@ class TargetStream:
             return
         if now - self.last.get(key, -math.inf) < .09:
             return
+        direction = (goal > current) - (goal < current)
+        if self.direction.get(key, 0) * direction < 0:
+            # Request a hold before reversing. The firmware ramps joint speed.
+            # Only a new, acknowledged update may move in the other direction.
+            goal = current
+            self.started[key] = now
+        self.direction[key] = direction
         elapsed = now - self.started.setdefault(key, now)
         rate = min(speed, 1. + 5. * elapsed)
         lead = min(3., rate * .34)

@@ -2,24 +2,23 @@
 """Detect a mug at a marked pickup point and run the transfer demo."""
 
 import argparse
-from contextlib import ExitStack, suppress
-from math import hypot
 import os
-from pathlib import Path
 import subprocess
 import sys
+from contextlib import ExitStack, suppress
+from math import hypot
+from pathlib import Path
 from threading import Event
 from time import monotonic
 
 from aurora.paths import PACKAGE_DIRECTORY
 from aurora.recording.common import STOP_COMMAND, enable_ctrl_break_as_interrupt
 from aurora.robot.mug_transfer import MugTransfer, load_plan
-from aurora.robot.orin_connection import RemoteBench
+from aurora.robot.orin_connection import add_live_arguments
 from aurora.robot.ssh_password import read_password
-from aurora.robot.taught_limits import load_profile
 from aurora.sensors.camera.cup_detection import CupDetector
-from aurora.sensors.camera.oak_camera import PreviewFrames, build_pipeline, configure_depthai_runtime
-
+from aurora.sensors.camera.oak_camera import open_camera
+from aurora.simulation.dmp.table_settings import DIMENSIONS, add_table_arguments
 
 WINDOW = "AURORA | Camera mug pickup"
 FRAME_AGE = 0.75
@@ -63,13 +62,7 @@ class PickupGate:
 
 def frame_reader(args, cv2, stack):
     if args.camera == "oak" and args.video is None:
-        configure_depthai_runtime()
-        import depthai as dai
-
-        pipeline, rgb, _ = build_pipeline(dai)
-        pipeline.start()
-        stack.callback(pipeline.stop)
-        frames = PreviewFrames()
+        frames, rgb, _, _ = open_camera(stack, stereo=False)
 
         def read():
             frame, _ = frames.poll(rgb, None)
@@ -142,13 +135,13 @@ def run(args, password, closing):
     import numpy as np
 
     center, radius, waypoints = load_plan(args.plan) if args.plan else (None, 0.07, None)
-    taught = load_profile(args.host, args.channel) if args.live else None
     gate = PickupGate(center, radius)
     message = "Connecting to Orin..." if args.live else "Simulator preview"
     image = np.zeros((480, 640, 3), dtype=np.uint8)
     detections = []
     simulation = None
     transfer = None
+    confirm_until = 0.
     marks = []
     prompts = ("top left", "top right", "bottom right", "bottom left", "drop circle 3")
     mapping = False
@@ -188,10 +181,7 @@ def run(args, password, closing):
         stack.callback(cv2.destroyAllWindows)
         stack.callback(stop_simulation)
         if args.live:
-            axes = set().union(*(targets.keys() for targets in waypoints.values()))
-            remote = RemoteBench(args.host, args.channel, sorted(axes), password=password)
-            stack.callback(remote.shutdown)
-            transfer = MugTransfer(remote, waypoints, taught, report)
+            transfer = MugTransfer.connect(stack, args.host, args.channel, password, waypoints, report)
         else:
             cv2.setMouseCallback(WINDOW, mark)
 
@@ -222,7 +212,9 @@ def run(args, password, closing):
                 if transfer.stages is not None and monotonic() - gate.last_frame >= FRAME_AGE:
                     raise ValueError("Camera frames stopped during the transfer.")
                 transfer.tick()
-                controls = "E: Confirm reference and enable | R: Start | X: Stop | Esc: Close"
+                controls = ("Y: Physical reference checked, arm supported, area clear. Enable hand pose."
+                            if monotonic() < confirm_until else
+                            "E: Check reference | R: Start | X: Stop | Esc: Close")
             else:
                 controls = "Click mug | C: Map table | S: Run V11 | Esc: Close"
                 if simulation is not None and simulation.poll() is not None:
@@ -235,11 +227,16 @@ def run(args, password, closing):
             if key in (27, ord("q")) or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 return
             if transfer is not None and key == ord("x"):
+                confirm_until = 0.
                 transfer.stop("Stop requested. Verify at the arm.")
-            if transfer is not None and key == ord("e"):
+            if transfer is not None and key == ord("e") and transfer.state == "disabled":
+                confirm_until = monotonic() + 10.
+                report(f"Check {transfer.reference_name} marks and cutoff. Saved outputs cannot confirm position.")
+            if transfer is not None and key == ord("y") and monotonic() < confirm_until:
+                confirm_until = 0.
                 try:
-                    transfer.enable()
-                except ValueError as error:
+                    transfer.enable(reference_confirmed=True)
+                except (ValueError, OSError) as error:
                     report(str(error))
             if key == ord("r") and transfer is not None:
                 if not gate.ready(monotonic()):
@@ -261,7 +258,7 @@ def run(args, password, closing):
             if key == ord("s") and transfer is None and simulation is None:
                 if gate.ready(monotonic()):
                     options = []
-                    for dim in ("width", "depth", "height", "gap"):
+                    for dim in DIMENSIONS:
                         options.extend(["--" + dim, str(getattr(args, dim))])
                     if mapping:
                         if len(marks) != 5:
@@ -293,18 +290,12 @@ def main(argv=None):
     parser.add_argument("--camera", choices=("oak", "webcam"), default="oak")
     parser.add_argument("--device-index", type=int, default=0)
     parser.add_argument("--video", type=Path)
-    parser.add_argument("--width", type=float, default=66)
-    parser.add_argument("--depth", type=float, default=56)
-    parser.add_argument("--height", type=float, default=42.5)
-    parser.add_argument("--gap", type=float, default=28)
+    add_table_arguments(parser)
     parser.add_argument("--simulation-python", default=sys.executable)
     parser.add_argument("--plan", type=Path)
-    parser.add_argument("--live", action="store_true")
-    parser.add_argument("--host", default="")
-    parser.add_argument("--channel", default="can0")
-    parser.add_argument("--password-stdin", action="store_true", help=argparse.SUPPRESS)
+    add_live_arguments(parser)
     args = parser.parse_args(argv)
-    if args.live and (not args.host or not args.plan or args.video):
+    if args.live and (not args.host.strip() or not args.plan or args.video):
         parser.error("Live mode needs an Orin host, a calibrated plan, and a live camera.")
     if args.password_stdin and not args.live:
         parser.error("SSH credentials are only used in live mode.")

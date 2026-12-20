@@ -31,9 +31,13 @@ class ContinuousTests(unittest.TestCase):
         self.assertEqual(self.remote.send.call_count, 2)
         self.stream.pending.pop("updown")
         self.send(.2, -8)
-        self.assertAlmostEqual(self.remote.send.call_args.kwargs["target"], -.68)
+        self.assertEqual(self.remote.send.call_args.kwargs["target"], 0)
+        self.assertEqual(self.remote.send.call_args.kwargs["speed"], 1.)
+        self.stream.pending.pop("updown")
+        self.send(.31, -8)
+        self.assertAlmostEqual(self.remote.send.call_args.kwargs["target"], -.34 * 1.55)
         with self.assertRaisesRegex(ValueError, "acknowledge"):
-            self.send(.6)
+            self.send(.7)
 
     def test_limits_and_feedback_fail_closed(self):
         for args in [(1, 8, 0), (1, 10), (1, np.nan), (1, 1, None, "elbow")]:
@@ -73,7 +77,7 @@ class ContinuousTests(unittest.TestCase):
     def test_christian_rollout_and_bounded_learning(self):
         r = Rollout(CUP)
         self.assertLess(r.sample(0)[0]["shoulder_z"], 0)
-        r.samples = [(t, a - 2, b) for t, (a, b, _, _) in zip(r.time, r.q)]
+        r.samples = [(t, a - 2, b) for t, (a, b, _, _) in zip(r.time, r.q, strict=True)]
         r.learn()
         np.testing.assert_allclose(r.bias[:, 0], .4)
         np.testing.assert_allclose(r.bias[:, 1:], 0)

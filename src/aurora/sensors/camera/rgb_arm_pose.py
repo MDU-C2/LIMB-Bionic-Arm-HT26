@@ -6,7 +6,6 @@ from math import atan2, cos, degrees, radians, sin
 
 import numpy as np
 
-
 POSE_AGE = 0.5
 MEASURED_AXES = ("shoulder_y", "elbow_x")
 

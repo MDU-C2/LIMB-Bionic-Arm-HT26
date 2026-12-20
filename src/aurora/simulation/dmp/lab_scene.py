@@ -7,10 +7,10 @@ import pybullet as p
 
 from aurora.simulation.model.robot_model import SIM_DIR
 
-CAMERA = (1.83, 158, -28, [-0.12, 0.32, 0.47])
+CAMERA = (1.83, 158, -28, [-0.12, 0.32, 0.79])
 ORANGE = (1, .32, .055, 1)
 STEEL = (.54, .58, .62, 1)
-WOOD = (.77, .59, .36, 1)
+WHITE = (.98, .98, .96, 1)
 INK = (.15, .16, .18, 1)
 
 
@@ -34,7 +34,7 @@ def marker(x, y, z, number):
 
     for i in range(40):
         a = tau * i / 40
-        stroke(.047 * cos(a), .047 * sin(a), .008, a + tau / 4)
+        stroke(.040 * cos(a), .040 * sin(a), .007, a + tau / 4)
     for dy in (-.018, 0, .018):
         stroke(0, dy, .024, 0)
     stroke(-.012, -.009, .018, tau / 4)
@@ -59,13 +59,20 @@ def build_lab(scene, shoulder):
     for number, center in enumerate((scene.target_start_position, scene.target_destination_position), 2):
         marker(*center[:2], scene.table_bounds[1][2], number)
 
+    # Short guide lines 1 and 4 near the robot, estimated from the overhead view.
+    (_, rear, _), (_, _, top) = scene.table_bounds
+    right = scene.table_bounds[0][0]
+    for dx in (.08, .25):
+        ink = p.createVisualShape(p.GEOM_BOX, halfExtents=(.001, .04, .0003), rgbaColor=INK)
+        p.createMultiBody(baseVisualShapeIndex=ink, basePosition=(right + dx, rear + .06, top + .0005))
+
     # Keep the right-hand edge clear for the lowered arm.
-    supports = [box((x + .42, y - .12, z - .465), (.70, .48, .03), WOOD)]
+    supports = [box((x + .42, y - .16, z - .415), (.70, .48, .03), WHITE)]
     for dx in (.105, .735):
-        for dy in (-.32, .08):
-            supports.append(box((x + dx, y + dy, .105), (.04, .04, .45), STEEL))
+        for dy in (-.36, .04):
+            supports.append(box((x + dx, y + dy, .365), (.04, .04, .73), STEEL))
     for dx in (.105, .275):
-        supports.append(box((x + dx, y, z - .353), (.028, .04, .194), STEEL))
+        supports.append(box((x + dx, y, z - .328), (.028, .04, .144), STEEL))
     torso = p.createVisualShape(
         p.GEOM_MESH, fileName=str(SIM_DIR / "arm" / "limb1_torso.stl"),
         meshScale=[.001] * 3, rgbaColor=ORANGE,

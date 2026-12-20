@@ -260,7 +260,7 @@ class OrinOfflineTests(unittest.TestCase):
             command = orin_command("robot@orin", "feedback", "can0")
         self.assertEqual(command[-3:], ["feedback", "--interface", "can0"])
         self.assertEqual(shlex.split(command[-5]), [ORIN_POSE_SCRIPT])
-        self.assertEqual(base64.b64decode(command[-4]), bundle_bytes())
+        self.assertEqual(base64.b85decode(shlex.split(command[-4])[0]), bundle_bytes())
         with patch("aurora.robot.orin_connection.shutil.which", return_value="ssh"):
             selected = orin_command("robot@orin", "feedback", "can0", axes=("elbow", "updown"))
         self.assertEqual(selected[-3:], ["--axes", "elbow", "updown"])
@@ -291,9 +291,21 @@ class OrinOfflineTests(unittest.TestCase):
             command = orin_command("robot@orin", "bench", "can0", axes=axes)
         script, kit = command[-9:-7]
         self.assertEqual(shlex.split(script), [ORIN_POSE_SCRIPT])
-        self.assertEqual(base64.b64decode(kit), bundle_bytes())
+        self.assertEqual(base64.b85decode(shlex.split(kit)[0]), bundle_bytes())
         self.assertEqual(command[-7:], ["bench", "--interface", "can0", "--axes", *axes])
         ast.parse(ORIN_POSE_SCRIPT, feature_version=(3, 8))
+
+    def test_full_motor_panel_fits_windows_and_round_trips_remote_shell(self):
+        from aurora.robot.can_protocol import MOTOR_AXES
+
+        with patch("aurora.robot.orin_connection.shutil.which", return_value=r"C:\Windows\System32\OpenSSH\ssh.exe"):
+            command = orin_command("robot@orin", "bench", "can0", axes=tuple(MOTOR_AXES), password_auth=True)
+        invocation = subprocess.list2cmdline(command)
+        self.assertLess(len(invocation.encode("utf-16-le")) // 2, 32767)
+        remote = shlex.split(" ".join(command[command.index("python3"):]))
+        self.assertEqual(remote[:3], ["python3", "-c", ORIN_POSE_SCRIPT])
+        self.assertEqual(base64.b85decode(remote[3]), bundle_bytes())
+        self.assertEqual(remote[4:], ["bench", "--interface", "can0", "--axes", *MOTOR_AXES])
 
     def test_gui_export_replaces_existing_zip_and_preserves_it_if_replace_fails(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -11,12 +11,10 @@ import numpy as np
 from aurora.robot.twin_overlay import RobotOverlay
 from aurora.sensors.camera.cup_detection import CupDetector
 from aurora.sensors.camera.front_arm_pose import FrontArmPose, angles_and_lengths, depth_landmarks
-from aurora.sensors.camera.oak_camera import TWIN_MODES
+from aurora.sensors.camera.oak_camera import TWIN_MODES, open_camera
 
 
 def measure(mode, seconds=12):
-    from aurora.robot.arm_twin import open_camera
-
     print(f"Starting {mode}. Keep the robot and camera still.", flush=True)
     with ExitStack() as stack:
         frames, rgb, depth, matrix = open_camera(stack, stereo=True, mode=mode)

@@ -1,8 +1,8 @@
 # Majd
 """Verify the RGB twin and its explicit hardware command boundary."""
 
-from math import cos, radians, sin
 import unittest
+from math import cos, radians, sin
 from unittest.mock import Mock, patch
 
 import cv2
@@ -13,7 +13,6 @@ from aurora.robot.arm_twin import simulator_target, validate_waypoint_mapping
 from aurora.robot.mug_transfer import MugTransfer
 from aurora.sensors.camera.front_arm_pose import FrontArmPose, depth_landmarks
 from aurora.sensors.camera.rgb_arm_pose import Link, RGBArmPose, robot_geometry
-
 
 REFERENCE = {"shoulder_y": 40, "elbow_x": 30}
 
@@ -58,8 +57,9 @@ class CameraTwinTests(unittest.TestCase):
         self.assertIsNone(overlay.cup)
 
     def test_oak_replay_preserves_paired_depth_and_duplicate_frames(self):
-        from tempfile import TemporaryDirectory
         from pathlib import Path
+        from tempfile import TemporaryDirectory
+
         from aurora.recording.oak_session import CameraSession
         from aurora.robot.oak_twin import StereoReplay, save_pair
         from aurora.robot.video_twin import VideoTracker

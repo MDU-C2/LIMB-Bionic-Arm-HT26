@@ -17,9 +17,11 @@ from threading import Thread
 
 from aurora.paths import RESOURCE_DIRECTORY
 from aurora.recording.common import enable_ctrl_break_as_interrupt
-from aurora.robot.can_protocol import AXES, MOTOR_AXES
+from aurora.robot.can_protocol import AXES, MOTOR_AXES, SERVO_AXES
+from aurora.robot.joint_memory import JointMemory
 from aurora.robot.orin_bundle import bundle_bytes
 from aurora.robot.ssh_password import PasswordPrompt, read_password
+from aurora.robot.taught_limits import load_profile
 
 CAN_READY_SCRIPT = r"""
 import re
@@ -224,7 +226,7 @@ with session as lock:
             ):
                 sys.exit("Close the existing live motor panel on Orin first.")
     with tempfile.TemporaryDirectory(prefix="aurora-pose-") as directory:
-        with ZipFile(io.BytesIO(base64.b64decode(sys.argv[1]))) as kit:
+        with ZipFile(io.BytesIO(base64.b85decode(sys.argv[1]))) as kit:
             kit.extractall(directory)
         script = str(Path(directory) / "robot_link.py")
         sys.argv = [script, *sys.argv[2:]]
@@ -312,7 +314,9 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
         command.extend([host, "python3", "-c", shlex.quote(ORIN_INSTALL_SCRIPT), digest])
         return command
     if action in {"status", "feedback", "demo", "bench"}:
-        kit = base64.b64encode(bundle_bytes()).decode("ascii")
+        # Stay below CreateProcessW's command limit with the full offline kit.
+        # Base85 includes shell metacharacters, so quote the entire remote argument.
+        kit = shlex.quote(base64.b85encode(bundle_bytes()).decode("ascii"))
         command.extend([
             host, "python3", "-c", shlex.quote(ORIN_POSE_SCRIPT), kit,
             action, "--interface", interface,
@@ -337,10 +341,21 @@ def orin_command(host, action, interface, *, count=10, axes=(), password_auth=Fa
     return command
 
 
+def add_live_arguments(parser):
+    """Common desktop options. Each tool validates its own live prerequisites."""
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--host", default="")
+    parser.add_argument("--channel", default="can0")
+    parser.add_argument("--password-stdin", action="store_true", help=argparse.SUPPRESS)
+
+
 class RemoteBench:
     def __init__(self, host, channel, axes, *, password=None, action="bench"):
         self.events = SimpleQueue()
         command = orin_command(host, action, channel, axes=axes, password_auth=password is not None)
+        self.memory = JointMemory(host, channel, (*axes, *SERVO_AXES) if action == "demo" else axes)
+        self.taught = load_profile(host, channel)
+        self.memory.data["limits"] = self.taught.copy()
         self.prompt = PasswordPrompt(password) if password is not None else None
         try:
             self.process = subprocess.Popen(
@@ -373,27 +388,49 @@ class RemoteBench:
                 try:
                     event = json.loads(line)
                     if isinstance(event, dict) and "event" in event:
-                        self.events.put(event)
+                        self.events.put((time.monotonic(), event))
                         continue
                 except ValueError:
                     pass
-            self.events.put({"event": "log", "message": line.strip()})
+            self.events.put((time.monotonic(), {"event": "log", "message": line.strip()}))
 
     def send(self, operation, **fields):
         if self.closed:
             raise OSError("Orin connection closed.")
-        self.process.stdin.write(json.dumps({"op": operation, **fields}, allow_nan=False) + "\n")
-        self.process.stdin.flush()
+        if operation == "enable_motion":
+            if fields.pop("reference_confirmed", False) is not True:
+                raise OSError("Confirm the physical reference before enabling motion.")
+            self.memory.confirm(time.monotonic())
+        confirmed = self.memory.confirmed
+        self.memory.command(operation, fields)
+        try:
+            self.process.stdin.write(json.dumps({"op": operation, **fields}, allow_nan=False) + "\n")
+            self.process.stdin.flush()
+            if operation == "stop" and confirmed and not self.memory.confirmed:
+                self.send("disable_motion")
+        except OSError:
+            self.memory.invalidate("Connection lost during command.")
+            raise
 
     def drain(self, *, child_exited=False):
+        confirmed = self.memory.confirmed
         if child_exited:
             # Keep the final structured fault before reporting a generic SSH disconnect.
             self.readers[0].join(timeout=0.1)
         for _ in range(100):
             try:
-                yield self.events.get_nowait()
+                stamp, event = self.events.get_nowait()
             except Empty:
-                return
+                break
+            self.memory.observe(event, stamp)
+            if not event.get("passive") and event["event"] != "encoder_sample":
+                yield event
+        if child_exited:
+            self.memory.invalidate("Orin connection closed unexpectedly.")
+        self.memory.flush(time.monotonic())
+        if (confirmed and not self.memory.confirmed and self.memory.status == "Unknown"
+                and not self.closed and not child_exited):
+            self.send("disable_motion")
 
     def heartbeat(self):
         now = time.monotonic()
@@ -416,6 +453,11 @@ class RemoteBench:
             self.process.wait()
         for reader in self.readers:
             reader.join()
+        # Account for the last reports even when the GUI has stopped polling.
+        while not self.events.empty():
+            stamp, event = self.events.get_nowait()
+            self.memory.observe(event, stamp)
+        self.memory.close(self.process.returncode == 0)
         self.process.stdout.close()
         self.process.stderr.close()
         if self.prompt:

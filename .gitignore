@@ -1,18 +1,34 @@
-
 # =====================================
 # ESP-IDF generated files
 # =====================================
 
-# Generated build directories
+# Generated build directories and local configuration
 **/build/
+**/.pio/
+**/sdkconfig
+**/sdkconfig.*
+**/sdkconfig.old
+**/managed_components/
 
 # Python cache
 __pycache__/
-*.pyc
+*.py[cod]
 
 # Temporary files
 *.tmp
 
+# =====================================
+# Visual Studio Code
+# =====================================
+
+# Ignore local editor state and machine-specific settings.
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+!.vscode/*.code-snippets
+.history/
+*.code-workspace
 
 # =====================================
 # KiCad generated / unnecessary files

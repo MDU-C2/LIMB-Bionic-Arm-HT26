@@ -66,7 +66,7 @@ static esp_err_t amt22ReadCommandChar(uint8_t tx, uint8_t*rxData)
     };
     esp_err_t err = spi_device_polling_transmit(amt, &t);
     *rxData = t.rx_data[0];
-    if (err != ESP_OK) return err; 
+    if (err != ESP_OK) return err;
     else return ESP_OK;
 }
 
@@ -94,7 +94,7 @@ esp_err_t amt22DoublePoll(gpio_num_t csPinNumber, uint8_t secondaryCommand, uint
     err = amt22ChecksumVerify(*raw);
 
     if(twelveBitMode == true) *raw = (*raw & 0x3FFF) >> 2; //shift 12 bits
-    else *raw = *raw & 0x3FFF; 
+    else *raw = *raw & 0x3FFF;
 
     if (err != ESP_OK) {
 
@@ -102,12 +102,12 @@ esp_err_t amt22DoublePoll(gpio_num_t csPinNumber, uint8_t secondaryCommand, uint
         return err;
     }
     else return ESP_OK;
-    
+
 }
 
 esp_err_t amt22ReadEncoder(gpio_num_t id, uint16_t *raw){
     return amt22DoublePoll(id, 0x00, raw);
-    
+
 }
 
 esp_err_t amt22ZeroEncoder(gpio_num_t id, uint16_t *raw){

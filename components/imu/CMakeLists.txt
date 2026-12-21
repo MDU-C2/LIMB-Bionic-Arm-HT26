@@ -5,4 +5,3 @@ idf_component_register(
   driver
   INCLUDE_DIRS
   "include")
-

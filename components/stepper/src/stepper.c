@@ -52,10 +52,10 @@ static const char* TAG = "stepper";
 
  * - Build affected components and verify initial/target clamping, direction,
  *   deadband stopping, ramping, invalid feedback, and emergency stop. DONE
- * 
+ *
  * - How will we use deadband if it is still needed? The deadband is severly lower with new encoders
  *  and may not be necessary and instead stopping or slowing down when arm closes on its limits may be more appropriate. We will need to test this with the new encoders and see if we still need a deadband or if we can remove it entirely.
- * 
+ *
  * - Update documentation to reflect the new angle type and encoder-based feedback.
  */
 // If we're within +- 2 degrees, we stop.
@@ -403,7 +403,7 @@ esp_err_t stepper_deinit(stepper_control_handle_t handle) {
 void stepper_update(stepper_control_handle_t handle, uint16_t dt_ms,
                     EncoderAngle latest_encoder_value) {
   motion_control_context_t* ctx = &s_contexts[handle];
-  EncoderAngle angle_deg = latest_encoder_value; 
+  EncoderAngle angle_deg = latest_encoder_value;
     //This if statement might become redundant with new encoders, but we will keep it for now to be safe. We can remove it later if we find that it is not needed.
   if (angle_deg.degree < 10 ||
       angle_deg.degree > (ctx->cfg.encoder.range_of_motion.degree - 10)) {

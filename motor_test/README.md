@@ -1,94 +1,220 @@
-# LIMB – Bionic Arm
+# AURORA – demo utan shoulder leftright
 
-Project repository for the **DVA490 / DVA474 – Projektkurs i Robotik** course at Mälardalen University (MDU), autumn semester 2026 (HT2026).
+Programmen i `christian-demo` använder bara firmwaren i denna branch.
+Shoulder `leftright` är utesluten ur tummen upp-demon eftersom riktningen
+fortfarande behöver felsökas. Den äldre bilden `demo_sequence.png` visar
+den tidigare sekvensen och gäller inte denna demo.
 
-Course center: [Projects @ Collaborative Center (C2) MDU](https://github.com/MDU-C2)
+## Vad demon gör
 
-## Encoder-free manual motor test
+Programmet kör bara en armmotor i taget:
 
-This branch is a temporary bench-test configuration for all four arm motors.
-It deliberately does not use physical encoder feedback:
+1. Öppnar handen.
+2. Lyfter axeln `updown` till standardmålet `+10°`, uppdelat i `+5°` och
+   `+10°`.
+3. Roterar överarmen till `+3°` och tillbaka till `0°`.
+4. Böjer elbow/bicep till `+5°`.
+5. Kör wrist till `3°` och tillbaka till `0°` med beräknad väntetid.
+6. Gör tummen upp.
 
-- `robot_shoulder_module`: shoulder up/down, shoulder left/right and upper-arm rotation.
-- `robot_elbow_module`: bicep/elbow rotation.
-- `motor_control.py`: manual CAN GUI for selecting one or more motors.
+De tre aktiva stegmotorerna kör utan fysiska encoders. Vinkelramarna på CAN är
+endast uppskattningar från skickade stegpulser. Om en motor kärvar vet
+programmet alltså inte armens verkliga position.
 
-Both controllers publish an estimated angle so the GUI can validate that CAN
-communication is alive before it sends a movement command. The estimate starts
-at `0 deg` every time each ESP32 boots. It is not a measurement of the real arm.
+Varje stegmotor måste ge STOPP-kvitto innan sekvensen fortsätter. Wrist och
+fingrar saknar både vinkelstatus och STOPP-kvitto i handfirmwaren. Wrist-
+rörelsen är tidsstyrd och innebär ingen bekräftelse av fysisk position.
 
-### Test limits
+## Hårda säkerhetsgränser
 
-- Target range: `-10` to `+10 deg` relative to the boot position.
-- Maximum change per GUI command: `5 deg`.
-- Maximum speed: `1 deg/s`.
-- The GUI sends STOP automatically after 7 seconds.
-- A new explicit START command rearms an axis stopped by CAN STOP.
+- Stegmotorer: `-10°` till `+10°` från kortets bootläge.
+- Stegmotorer: högst `5°` per delkommando och `1°/s`.
+- Wrist i demon: `0°` till `10°`, högst `1°/s`.
+- En armmotor rör sig åt gången.
+- Färsk open-loop-status krävs från `updown`, `upper` och `elbow` före start.
+- Ingen status eller verifiering krävs från `leftright`.
+- Saknad status, timeout eller saknat STOPP-kvitto avbryter hela demon.
 
-Place every joint in a safe unloaded middle position before boot and treat that
-position as zero. Use an independent physical power cutoff. This firmware must
-not be used with a person attached to the arm.
+Kör inte denna firmware med armen monterad på en person. Ha en fysisk
+strömavstängning som inte är beroende av CAN eller Python-programmet.
 
-### CAN protocol
+## Information ni måste kontrollera
 
-| Axis | Actuation | STOP | Estimated angle |
-| --- | ---: | ---: | ---: |
-| Bicep / elbow | `0x240` | `0x140` | `0x4A0` |
-| Shoulder up/down | `0x220` | `0x120` | `0x4A2` |
-| Shoulder left/right | `0x221` | `0x121` | `0x4A3` |
-| Upper-arm rotation | `0x222` | `0x122` | `0x4A1` |
+Innan full demo måste ni veta:
 
-In open-loop mode, shoulder confirms STOP after disabling STEP output.
-The confirmation IDs are `0x3A0` for shoulder up/down, `0x3A1` for shoulder
-left/right, and `0x3A2` for upper-arm rotation. Each confirmation echoes the
-four-byte token from the STOP request. Legacy empty STOP requests use a
-zero token. The live GUI logs matching confirmations or a timeout after
-one second. Elbow still uses an empty STOP request and has no confirmation ID.
+- Vilket tecken, `+` eller `-`, som ger önskad riktning för var och en av de
+  tre aktiva armmotorerna.
+- Att varje bootläge är ett säkert mekaniskt nolläge med minst 10° fri rörelse.
+- Att STEP/DIR-pinnarna stämmer med era kort.
+- Att handen öppnar/stänger åt rätt håll utan att servona når mekaniskt stopp.
+- Att alla tre styrkort syns på samma terminerade CAN-buss vid 1 Mbit/s.
 
-Actuation contains two little-endian 32-bit floats: absolute test angle in
-degrees followed by speed in degrees per second. Angle feedback contains one
-little-endian 32-bit float. CAN runs at 1 Mbit/s.
+GPIO i den importerade testfirmwaren:
 
-### GPIO mapping used by this test firmware
-
-Verify these signals against the physical PCB before powering the motors:
-
-| Controller / axis | STEP | DIR | CAN TX | CAN RX |
+| Motor/kort | STEP | DIR | CAN TX | CAN RX |
 | --- | ---: | ---: | ---: | ---: |
+| Axel up/down | GPIO 19 | GPIO 18 | GPIO 1 | GPIO 3 |
+| Axel left/right | GPIO 0 | GPIO 4 | GPIO 1 | GPIO 3 |
+| Överarmsrotation | GPIO 15 | GPIO 2 | GPIO 1 | GPIO 3 |
 | Elbow ESP32-C3 | GPIO 7 | GPIO 6 | GPIO 1 | GPIO 0 |
-| Shoulder up/down | GPIO 19 | GPIO 18 | GPIO 1 | GPIO 3 |
-| Shoulder left/right | GPIO 0 | GPIO 4 | GPIO 1 | GPIO 3 |
-| Upper-arm rotation | GPIO 15 | GPIO 2 | GPIO 1 | GPIO 3 |
 
-### Build firmware
+Handkortet är ESP32-C3: CAN TX GPIO 6, CAN RX GPIO 10, finger-servo GPIO
+0–4 och wrist GPIO 5. Vid omstart kör handkortet alla servon till logiskt
+`0°`. Starta demon från detta läge; flytta inte wrist med testpanelen mellan
+handkortets omstart och demostart.
 
-From PowerShell with PlatformIO installed:
+## 1. Bygg – detta flashar ingenting
 
 ```powershell
-cd robot_elbow_module
+cd robot_shoulder_module
 pio run
-cd ..\robot_shoulder_module
+cd ..\robot_elbow_module
+pio run
+cd ..\robot_hand_motor_module
 pio run
 ```
 
-Successful builds create:
+Firmwarefiler:
 
-- `robot_elbow_module/.pio/build/elbow_esp32c3/firmware.bin`
 - `robot_shoulder_module/.pio/build/shoulder_esp32/firmware.bin`
+- `robot_elbow_module/.pio/build/elbow_esp32c3/firmware.bin`
+- `robot_hand_motor_module/.pio/build/hand_esp32c3/firmware.bin`
 
-Building does not flash either controller. Flash only the matching firmware to
-each board after checking the GPIO mapping above.
+Flasha endast till matchande kort och byt `COMx` mot rätt port:
 
-### GUI on Orin
-
-Run in demo mode first:
-
-```sh
-python3 motor_control.py
+```powershell
+pio run -t upload --upload-port COMx
 ```
 
-After both ESP32 programs are built, flashed and connected to `can0`, run:
+Varje reset sätter nuvarande fysiska position till programmets `0°`. Placera
+därför samtliga leder i säkra mittlägen innan korten startas om.
+
+## 2. Förhandsvisa utan CAN
 
 ```sh
-python3 motor_control.py --live --verified elbow updown leftright upper
+cd motor_test
+python3 thumbs_up_demo.py
+```
+
+Tryck `STARTA HELA DEMON`. Loggen visar ordning, mål och CAN-ramar utan att
+skicka någonting.
+
+Kopiera de uppdaterade programmen till Orin från repots rot i PowerShell:
+
+```powershell
+scp .\motor_test\motor_control.py .\motor_test\thumbs_up_demo.py bigboyorin@192.168.55.1:~/
+```
+
+På Orin kan ni använda den befintliga Python-miljön
+`~/LIMB-HT25/src/.venv/bin/python` i stället för `python3`.
+
+## 3. Verifiera varje motor med endast 1°
+
+```sh
+python3 motor_control.py --live --verified updown upper elbow
+```
+
+Välj endast en motor åt gången. Använd hastighet `0.5` och mål `+1`. Tryck
+STOPP och kontrollera STOPP-kvittot. Shoulder-motorerna kan sedan provas med
+`-1`. Oskars RMT-styrning för elbow låser däremot STOPP fram till omstart:
+bryt motorströmmen, för tillbaka leden till referensläget, starta om elbow-
+kortet och starta om testpanelen innan ni provar `-1`. Panelen blockerar
+ytterligare elbow-kommandon efter STOPP. Skriv ned vilket tecken som ger
+önskad riktning för varje motor. Fortsätt inte om någon riktning, GPIO eller
+STOPP-bekräftelse är fel.
+
+## 4. Testa wrist och fingrar i Motor Control
+
+```sh
+python3 motor_control.py --live --verified wrist hand
+```
+
+`hand` gör alla fem fingrar valbara. Det går också att välja enskilda axlar,
+till exempel `--verified wrist thumb index`. Välj en motor i panelen och
+börja med ett litet mål. `0°` är öppen hand enligt nuvarande kalibrering.
+Servoraderna visar `No feedback`; de kräver inga vinkelramar från CAN.
+
+För att ha alla demots motorer valbara i samma panel:
+
+```sh
+python3 motor_control.py --live --verified updown upper elbow wrist hand
+```
+
+| Servo | Logiskt vinkelområde | Maxhastighet |
+| --- | --- | --- |
+| Wrist | 0–140° | 100°/s |
+| Tumme | 0–30° | 40°/s |
+| Pekfinger | 0–85° | 40°/s |
+| Långfinger | 0–90° | 40°/s |
+| Ringfinger | 0–50° | 40°/s |
+| Lillfinger | 0–90° | 120°/s |
+
+Panelen startar servohastigheten på `25°/s` och skickar automatiskt STOPP
+efter sju sekunder. Långsammare/längre rörelser kan därför stoppas före målet.
+Individuella STOPP-knappar använder respektive servos STOPP-ID. `STOP ALL`
+stoppar även alla stegmotorer och låser därför elbow tills kortet startas om.
+
+För att prova själva handposen:
+
+```sh
+python3 thumbs_up_demo.py --live --verified hand
+```
+
+Använd först `ÖPPNA HAND`, sedan `TESTA TUMMEN UPP`. Dessa knappar skickar
+inga kommandon till armmotorerna.
+
+## 5. Kör hela demon
+
+När demots motorer har verifierats: återställ armens referensläge, starta
+om elbow- och handkortet och öppna demoprogrammet på nytt. Kör sedan:
+
+```sh
+python3 thumbs_up_demo.py --live \
+  --verified updown upper elbow wrist hand \
+  --updown-target 10 \
+  --wrist-target 3 \
+  --upper-target 3 \
+  --elbow-target 5 \
+  --speed 1
+```
+
+Byt tecken på stegmotorernas mål om den fysiska positiva riktningen är fel.
+Wrist använder endast positiva logiska vinklar. Börja
+gärna första kompletta provet med `2°` eller `3°` på samtliga mål.
+
+`STOPP ALLT` skickar STOPP till alla fyra stegmotorer, fingrarna och
+handleden. Vid CAN- eller programfel ska den fysiska strömbrytaren användas.
+Elbow körs sist bland stegmotorerna eftersom dess STOPP förblir låst till nästa
+omstart.
+
+Starta om elbow-kortet och demoprogrammet före varje ny live-demo efter att
+referensläget återställts. Om wrist-rörelsen avbryts krävs även omstart av
+handkortet för att återställa dess startläge.
+
+## CAN som används
+
+| Funktion | Actuation | STOPP | Status | STOPP-kvitto |
+| --- | ---: | ---: | ---: | ---: |
+| Axel up/down | `0x220` | `0x120` | `0x4A2` | `0x3A0` |
+| Axel left/right | `0x221` | `0x121` | `0x4A3` | `0x3A1` |
+| Överarmsrotation | `0x222` | `0x122` | `0x4A1` | `0x3A2` |
+| Elbow/bicep | `0x240` | `0x140` | `0x4A0` | `0x3A3` |
+
+Wrist använder `0x260` och STOPP `0x160`. Fingerkommandon använder
+`0x261`–`0x265`; individuella finger-STOPP använder `0x162`–`0x166` i samma
+ordning. Alla fingrar stoppas med `0x161`. Actuation-payload är två
+little-endian 32-bitars floats: absolut vinkel och positiv hastighet.
+
+Elbow-protokollet är redan implementerat i branchens firmware: kommando
+`0x240`, STOPP `0x140`, vinkelstatus `0x4A0` och token-kvitto `0x3A3`.
+Om panelen visar att färsk elbow-status saknas, kontrollera att elbow-kortet
+kör branchens open-loop-firmware och att `0x4A0` kommer fram på `can0`.
+Programmet kan inte fastställa vilken firmware som finns på det fysiska kortet.
+
+## Tester utan hårdvara
+
+Från repots rot:
+
+```sh
+python -m unittest discover -s motor_test -v
 ```

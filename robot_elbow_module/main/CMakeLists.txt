@@ -1,6 +1,7 @@
 idf_component_register(
   SRCS
   "main.c"
+  "open_loop_stepper.c"
   INCLUDE_DIRS
   "."
   REQUIRES
@@ -13,4 +14,5 @@ idf_component_register(
   stepper
   driver
   freertos
-  limb_utils)
+  limb_utils
+  PRIV_REQUIRES esp_driver_rmt motor_ramping)

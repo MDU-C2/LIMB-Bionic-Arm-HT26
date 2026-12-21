@@ -6,4 +6,3 @@ idf_build_set_property(MINIMAL_BUILD ON)
 # Keep the firmware build minimal, but do not exclude that required component.
 set(COMPONENTS main __pio_env)
 project(robot_elbow_module)
-

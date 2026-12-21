@@ -46,7 +46,7 @@ enum {
   STEPPER_LEFT_RIGHT_ARM_ROTATION_ENABLE_GPIO = GPIO_NUM_NC,
   STEPPER_LEFT_RIGHT_ROTATION_DIR_GPIO = GPIO_NUM_4,
   STEPPER_LEFT_RIGHT_ROTATION_STEP_GPIO = GPIO_NUM_0,
-  
+
   // Microstepping pins.
   // NOTE: Since we're setting the stepper driver's pins in the hardware, we
   // don't need to use these pins in software.

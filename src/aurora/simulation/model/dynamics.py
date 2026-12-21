@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Calculate arm motion and torque. Arrays include all movable joints and fingers."""
 
 from __future__ import annotations

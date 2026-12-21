@@ -4,4 +4,5 @@
 - [Motor assignments](../docs/motor-settings.md)
 - [Arm models used in simulation](../src/aurora/simulation/model/arm/)
 
-Verified CAD and electronics designs can be added here when available.
+- [Mechanical CAD](cad/README.md)
+- [PCB design](pcb/README.md)

@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Live history graph for simulated joint motor torque."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check cup coordinates, occlusion handling and wrist-crop landmarks."""
 
 from __future__ import annotations

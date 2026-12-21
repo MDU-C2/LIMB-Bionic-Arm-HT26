@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Train tiny networks and verify their portable inference bundles."""
 
 from __future__ import annotations

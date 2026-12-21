@@ -46,7 +46,7 @@ platformio run -t upload --upload-port COM4
 ```
 
 The same Build, Flash, and Serial monitor actions are available under
-**Advanced Tools → Firmware** in the GUI through native IDF or that ESP-IDF PlatformIO fallback.
+**Tools → Firmware** in the GUI through native IDF or that ESP-IDF PlatformIO fallback.
 The serial output uses 115200 baud with `EMG`, `IMU1` (shoulder), and `IMU2`
 (forearm) rows. When USB transport is enabled, EMG prints every tenth 4 kHz
 ADC sample. The default BLE transport sends every acquired EMG sample.
@@ -78,10 +78,10 @@ file without holding the capture in memory.
 **Connect BLE / show graphs** in the header opens raw EMG and both IMUs'
 acceleration/gyro graphs. The header reports connected IMUs and EMG reception. Live activation uses
 a relaxed-muscle baseline; live simulation also has IMU neutral-pose calibration.
-The **Connect / inspect USB** action under **Connect & inspect** is available for USB diagnostic firmware.
+The **Connect / inspect USB** action under **Sensors** is available for USB diagnostic firmware.
 See the [recording guide](recording-guide.md) for the complete BLE workflow.
 
-Choose **Open camera monitor** in the header, Connect & inspect page, or Control
+Choose **Open camera monitor** in the header, Sensors page, or Control
 page to see the OAK-D image, pose landmarks, arm angles, and hand tracking
 without starting a recording.
 
@@ -96,7 +96,7 @@ is treated as the upper-arm sensor, matching HT25's original placement.
 
 ## Live camera/IMU/EMG simulation control
 
-Open **Control → Connect + open live setup**. Follow **Mounting movements →
+Open **Simulation → Connect + open live setup**. Follow **Mounting movements →
 Relaxed EMG → Firm grip → Start interactive control**. Stereo depth is enabled
 by default. Return the open hand to marker 1, thumb up and elbow about 90 degrees
 after the isolated movements. Without depth, setup uses configured-axis diagnostics.

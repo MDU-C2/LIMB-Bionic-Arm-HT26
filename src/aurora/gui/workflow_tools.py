@@ -1,23 +1,41 @@
+# Majd, Christian
 """Connect existing AURORA services to named desktop workflows."""
 
 from __future__ import annotations
 
+import json
 import sys
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from tkinter import filedialog, messagebox, ttk
 from uuid import uuid4
 
 from aurora.gui.project_support import console_python, has_python_dependencies, project_path
-from aurora.gui.tool_catalog import TOOLS, arguments_for
+from aurora.gui.project_tabs import (
+    CAN_MAINTENANCE_TOOLS,
+    ROBOT_MONITOR_COMPATIBLE_TOOLS,
+    ROBOT_MONITOR_KEY,
+)
+from aurora.gui.tool_catalog import LIVE_ROBOT_TOOLS, ORIN_HOST_TOOLS, TOOLS, arguments_for
 from aurora.paths import REPOSITORY_ROOT, RESOURCE_DIRECTORY
 from aurora.recording.common import STOP_COMMAND
+from aurora.robot.can_protocol import AXES
+from aurora.robot.orin_connection import validate_orin_host
 
 COOPERATIVE_MODULES = frozenset(
     (
         "aurora.gui.tool_jobs",
+        "aurora.robot.motor_test",
+        "aurora.robot.robot_demo",
+        "aurora.robot.mug_pickup",
+        "aurora.robot.oak_twin",
+        "aurora.robot.arm_twin",
+        "aurora.robot.orin_bundle",
+        "aurora.robot.orin_connection",
         "aurora.simulation.dmp.experiment",
+        "aurora.simulation.dmp.v11",
         "aurora.gui.sensor_learning",
         "aurora.recording.emg_processing",
         "aurora.recording.capture_movement",
@@ -37,10 +55,11 @@ class WorkflowTools:
         self.gui = gui
         self.dialogs = {}
         self.context_widgets = []
+        self.can_maintenance_pending = False
         self.last_output = gui.session.last_output
         self.action_status = tk.StringVar(
             gui,
-            value="Choose an action. Progress and errors appear in Activity; Stop active program cancels it.",
+            value="Choose an action. Follow progress and errors in Activity.",
         )
 
     def build_connections(self, page):
@@ -48,7 +67,7 @@ class WorkflowTools:
         page.columnconfigure(0, weight=1)
         gui._heading(
             page,
-            "1. Connect and inspect",
+            "Sensors",
             "Inspect the available signals before calibration. Monitors do not create recordings.",
         )
         ttk.Label(page, textvariable=gui.session.notice, wraplength=820).grid(
@@ -159,7 +178,7 @@ class WorkflowTools:
         next_step = gui._card(
             page,
             6,
-            "2. Calibrate, then record or control",
+            "Calibrate, then record or simulate",
             "Anatomical angles describe the human. Relative changes describe movement since zeroing. Robot commands use separate home offsets, joint limits and motor limits. A missing reference is not a measured zero.",
         )
         row = ttk.Frame(next_step, style="Card.TFrame")
@@ -178,7 +197,7 @@ class WorkflowTools:
         page.columnconfigure(0, weight=1)
         gui._heading(
             page,
-            "Advanced Tools",
+            "Tools",
             "Optional research, raw capture, trajectory tools, diagnostics and firmware. Everyday cup trials stay under Record.",
         )
         self.advanced_notebook = ttk.Notebook(page)
@@ -232,6 +251,7 @@ class WorkflowTools:
         ).grid(row=1, column=0, sticky="w", pady=6)
         for row, key in enumerate(
             (
+                "v11_play",
                 "dmp_experiment",
                 "dmp_comparison",
                 "dmp_synthetic",
@@ -247,13 +267,19 @@ class WorkflowTools:
                 trajectories, text=TOOLS[key].title, command=lambda key=key: self.show_tool(key)
             ).grid(row=row, column=0, sticky="w", pady=6)
         gui._build_advanced_recording_controls(self.pages["raw"])
-        gui._build_robot_tab(self.pages["firmware"])
+        ttk.Button(
+            self.pages["firmware"],
+            text="Open Robot firmware controls",
+            command=lambda: gui._open_robot_firmware(),
+        ).grid(row=0, column=0, sticky="w")
         diagnostics = self.pages["diagnostics"]
         ttk.Label(diagnostics, text="Choose a focused check", style="PageTitle.TLabel").grid(
             row=0, column=0, sticky="w", pady=8
         )
         diagnostic_keys = (
             "sensor_learning",
+            "preprocess_trial",
+            "offline_fusion",
             "serial_control",
             "legacy_ble_preview",
             "ble_check",
@@ -325,6 +351,7 @@ class WorkflowTools:
             )
         self.gui.session.selected_file = selected
         self.gui.recordings_root.set(str(path if path.is_dir() else path.parent))
+        self.gui.review_trials_only.set(selected.name == "trial.json")
         self.gui.recordings_filter.set("")
         if selected.name == "trial.json":
             self.gui.session.selected_trial = selected
@@ -379,7 +406,7 @@ class WorkflowTools:
         path = self.gui.session.selected_trial
         if path is None:
             self.action_status.set(
-                "Record a trial first, or choose an existing recording under Review & export."
+                "Record a trial first, or choose an existing recording in Review."
             )
             self.gui.notebook.select(self.gui.tabs["recordings"])
             return
@@ -395,6 +422,7 @@ class WorkflowTools:
             return self.open_output()
         path = Path(value)
         self.gui.recordings_root.set(str(path if path.is_dir() else path.parent))
+        self.gui.review_trials_only.set(False)
         self.gui._refresh_recordings()
         self.gui.notebook.select(self.gui.tabs["recordings"])
 
@@ -404,6 +432,7 @@ class WorkflowTools:
         for index, (label, callback) in enumerate(
             (
                 ("Replay selected cup trial", self.replay_selection),
+                ("Preprocess selected trial", self.preprocess_selection),
                 (
                     "Learn DMP from selected trial",
                     lambda: self.show_tool(
@@ -445,6 +474,14 @@ class WorkflowTools:
             messagebox.showinfo("Choose a cup trial", str(error))
             return
         self.gui.start_recorded_control(trial=str(trial))
+
+    def preprocess_selection(self):
+        try:
+            trial = self.trial_path()
+        except ValueError as error:
+            messagebox.showinfo("Choose a cup trial", str(error))
+            return
+        self.show_tool("preprocess_trial", {"source": str(trial)})
 
     def show_trial_summary(self):
         from aurora.json_utils import read_json_object
@@ -546,7 +583,9 @@ class WorkflowTools:
 
     def new_output(self, key, kind):
         category = (
-            "training"
+            "robot_videos"
+            if key == "record_twin"
+            else "training"
             if key in {"emg_train", "movement_train"}
             else "exports"
             if key
@@ -574,6 +613,7 @@ class WorkflowTools:
         existing = self.dialogs.get(key)
         if existing is not None and existing.winfo_exists():
             existing.lift()
+            existing.focus_set()
             return existing
         dialog = tk.Toplevel(gui)
         dialog.title("AURORA | " + tool.title)
@@ -614,10 +654,20 @@ class WorkflowTools:
             and selected.name == "trial.json"
         ):
             defaults["source"] = str(selected)
+        if key == "offline_fusion" and "source" not in defaults and self.last_output.get():
+            candidate = Path(self.last_output.get())
+            if (candidate / "fusion_events.jsonl").is_file():
+                defaults["source"] = str(candidate)
         if key in {"dmp_comparison", "dmp_play"} and "path" not in defaults:
             candidate = Path(self.last_output.get())
             if (candidate / "experiment.json").is_file():
                 defaults["path"] = str(candidate)
+            elif (
+                key == "dmp_play"
+                and (candidate / "fusion_summary.json").is_file()
+                and (candidate / "segment_001" / "angles.npz").is_file()
+            ):
+                defaults["path"] = str(candidate / "segment_001")
         shared = {
             "subject": gui.recording_subject,
             "side": gui.recording_camera_side,
@@ -643,13 +693,14 @@ class WorkflowTools:
             if (
                 not value
                 and selected
+                and key != "offline_fusion"
                 and setting.key in {"source", "file", "recording", "trial", "training"}
             ):
                 value = str(selected)
             ttk.Label(form, text=setting.label, wraplength=260).grid(
                 row=row, column=0, sticky="w", pady=5, padx=(0, 10)
             )
-            if setting.kind == "multi":
+            if setting.kind in {"multi", "multi_optional"}:
                 choices = ttk.Frame(form)
                 choices.grid(row=row, column=1, sticky="w")
                 variables[setting.key] = {
@@ -657,8 +708,15 @@ class WorkflowTools:
                     for choice in setting.choices
                 }
                 for choice, variable in variables[setting.key].items():
-                    ttk.Checkbutton(choices, text=choice.upper(), variable=variable).pack(
-                        side="left", padx=4
+                    is_axis = setting.key == "verified"
+                    ttk.Checkbutton(
+                        choices,
+                        text=AXES[choice][0] if is_axis else choice.upper(),
+                        variable=variable,
+                    ).pack(
+                        side="top" if is_axis else "left",
+                        anchor="w",
+                        padx=4,
                     )
                 continue
             variable = shared.get(setting.key) or (
@@ -701,6 +759,32 @@ class WorkflowTools:
                         text="Folder",
                         command=lambda variable=variable: self.browse_folder(variable),
                     ).grid(row=row, column=3)
+        physical_keys = {"axis_map", "plan", "host", "channel"} if key == "arm_twin" else set()
+        if physical_keys:
+            physical_widgets = [
+                widget
+                for row, setting in enumerate(tool.settings)
+                if setting.key in physical_keys
+                for widget in form.grid_slaves(row=row)
+            ]
+
+            def update_physical_rows(*_):
+                for widget in physical_widgets:
+                    if variables["live"].get():
+                        widget.grid()
+                    else:
+                        widget.grid_remove()
+
+            variables["live"].trace_add("write", update_physical_rows)
+            update_physical_rows()
+
+        def launch_form():
+            values = self.form_values(variables)
+            if physical_keys and not values["live"]:
+                for field in physical_keys:
+                    values.pop(field, None)
+            self.launch(key, values, dialog)
+
         status = tk.StringVar(dialog, value="Checking required capabilities...")
         ttk.Label(dialog, textvariable=status, wraplength=660, padding=10).grid(
             row=2, column=0, sticky="ew"
@@ -711,7 +795,7 @@ class WorkflowTools:
             actions,
             text="Run",
             state="disabled",
-            command=lambda: self.launch(key, self.form_values(variables), dialog),
+            command=launch_form,
         )
         launch.pack(side="left", padx=5)
         probe_key = f"tool-capability:{key}"
@@ -731,6 +815,8 @@ class WorkflowTools:
             launch.configure(state="disabled")
             status.set("Checking required capabilities...")
             requirements = list(tool.requirements)
+            if key == "offline_fusion" and self.form_values(variables).get("model"):
+                requirements.append("torch")
             models = self.form_values(variables).get("models", ())
             if key == "emg_train" and set(models) & {"ann", "lstm"}:
                 requirements += ["torch", "onnx", "onnxruntime"]
@@ -750,7 +836,7 @@ class WorkflowTools:
                 else:
                     launch.configure(state="normal")
                     status.set(
-                        "Ready. Choose inputs and a new output. Progress/errors appear in Activity; Stop active program cancels the running action."
+                        "Ready. Set the required fields and click Run. Progress and errors appear in Activity."
                     )
 
             gui.background_tasks.submit(
@@ -766,11 +852,15 @@ class WorkflowTools:
             for variable in variables["models"].values():
                 variable.trace_add("write", lambda *_: check())
 
+        if key == "offline_fusion":
+            variables["model"].trace_add("write", lambda *_: check())
+
         def recheck():
             has_python_dependencies.cache_clear()
             check()
 
         ttk.Button(actions, text="Recheck capabilities", command=recheck).pack(side="left", padx=5)
+        dialog.after_idle(dialog.focus_set)
         check()
         return dialog
 
@@ -799,12 +889,14 @@ class WorkflowTools:
             suffix = {
                 "save_zip": ".zip",
                 "save_json": ".json",
+                "save_csv_optional": ".csv",
                 "save_jsonl_optional": ".jsonl",
             }.get(setting.kind, ".png")
             selected = filedialog.asksaveasfilename(
                 title=setting.label,
                 defaultextension=suffix,
                 initialfile=Path(variable.get()).name or "export" + suffix,
+                **({"confirmoverwrite": False} if setting.replace_existing else {}),
             )
         else:
             selected = filedialog.askopenfilename(title=setting.label)
@@ -817,10 +909,67 @@ class WorkflowTools:
         if selected:
             variable.set(selected)
 
+    def can_maintenance_active(self, active):
+        return self.can_maintenance_pending or any(
+            process.key.removeprefix("tool:") in CAN_MAINTENANCE_TOOLS for process in active
+        )
+
+    def _after_releasing_can(self, title, writers, start):
+        gui = self.gui
+        self.can_maintenance_pending = True
+        token = uuid4().hex
+        panels = [process for process in writers if process.key == "tool:motor_test" and not process.stopping]
+        other_writers = [process for process in writers if process not in panels]
+        pause = json.dumps({"command": "pause-can", "token": token}) + "\n"
+        resume = json.dumps({"command": "resume-can", "token": token}) + "\n"
+        for panel in panels:
+            gui._send_process_input(panel.key, pause)
+        if other_writers:
+            gui._stop_processes(other_writers)
+        deadline = monotonic() + 6.0
+        gui._append_log(f"[{title}] Waiting for active CAN controls to release the bus.\n")
+
+        def resume_panels():
+            for panel in panels:
+                if gui.processes.get(panel.key) is panel:
+                    gui._send_process_input(panel.key, resume)
+
+        def finish():
+            if gui._closing_processes:
+                self.can_maintenance_pending = False
+                return
+            released = all(
+                panel.process.poll() is not None or panel.can_pause_token == token for panel in panels
+            ) and all(process.process.poll() is not None for process in other_writers)
+            if released:
+                self.can_maintenance_pending = False
+                if not start(on_exit=resume_panels if panels else None):
+                    resume_panels()
+            elif monotonic() >= deadline:
+                self.can_maintenance_pending = False
+                resume_panels()
+                gui._append_log(f"[{title}] CAN controls did not release the bus. CAN setup did not run.\n")
+                messagebox.showerror(title, "The CAN controls did not release the bus. CAN setup did not run.",
+                                     parent=gui.window)
+            else:
+                gui.after(100, finish)
+
+        gui.after(100, finish)
+        return True
+
     def launch(self, key, values, dialog=None):
         gui, tool = self.gui, TOOLS[key]
+        initial_input = None
+        maintenance = key in CAN_MAINTENANCE_TOOLS
+        can_writer = key == "elbow_can" or (key in LIVE_ROBOT_TOOLS and bool(values.get("live")))
+        passive_can = key in {"robot_can_status", "robot_can_feedback"}
+        active = gui._active_processes()
+        if (maintenance or can_writer or passive_can) and self.can_maintenance_active(active):
+            messagebox.showinfo("CAN setup in progress", "Wait for CAN setup to finish.",
+                                parent=dialog or gui.window)
+            return False
         try:
-            if gui._active_processes("recording"):
+            if not (maintenance or passive_can) and gui._active_processes("recording"):
                 if key not in {"plot", "process_emg", "bundle"} or not gui._idle_cup_session():
                     raise ValueError(
                         "Wait for the trial to save before review/export. Finish subject before hardware, training or specialist tools."
@@ -843,44 +992,106 @@ class WorkflowTools:
             command = [str(python), "-u"]
             command += [str(self.script_path(tool.module))] if tool.script else ["-m", tool.module]
             command += arguments
+            if key == "mug_pickup" and gui.simulation_python is not None:
+                command += ["--simulation-python", str(gui.simulation_python)]
+            physical = key in ORIN_HOST_TOOLS or (
+                key in LIVE_ROBOT_TOOLS and values.get("live")
+            )
+            credential = getattr(gui, "robot_orin_password", None) if physical else None
+            password = credential.get() if credential is not None else ""
+            if password:
+                host = values["host"].strip()
+                if host != gui.robot_orin_host.get().strip():
+                    raise ValueError("Set the SSH host and its password together in the Robot tab.")
+                validate_orin_host(host, password_auth=True)
+                initial_input = json.dumps({"password": password}) + "\n"
+                if len(initial_input) > 8192:
+                    raise ValueError("The SSH password is too long.")
+                command.append("--password-stdin")
         except (OSError, ValueError, KeyError) as error:
             messagebox.showerror("Check action settings", str(error), parent=dialog or gui.window)
             return False
+        writers = [process for process in active if process.can_writer] if maintenance else []
+        if maintenance:
+            stop_note = (
+                "AURORA pauses the motor panel and ends any active CAN test before setup.\n"
+                if writers else ""
+            )
+            self.can_maintenance_pending = True
+            try:
+                confirmed = messagebox.askyesno(
+                    tool.title,
+                    f"{tool.title} interrupts CAN on Orin ({values['channel']}).\n\n"
+                    f"{stop_note}Disconnect the motor drivers' power. "
+                    "Keep Orin, the ESP32s and CAN transceivers powered.\n\n"
+                    "Continue?",
+                    parent=dialog or gui.window,
+                )
+            finally:
+                self.can_maintenance_pending = False
+            if not confirmed:
+                return False
+            writers = [process for process in gui._active_processes() if process.can_writer]
         kind = (
             "recording"
-            if key == "movement_capture"
+            if key in {"movement_capture", "record_twin"}
             else "simulation"
-            if tool.hardware or key in {"joints", "dmp_play", "mimic_sim", "pose_play"}
+            if (tool.hardware and not maintenance) or key in {"joints", "dmp_play", "v11_play", "mimic_sim", "pose_play"}
             else "training"
             if key in {"emg_train", "movement_train"}
             else "analysis"
         )
-        started = gui._start_program(
-            tool.title,
-            kind,
-            command,
-            parallel=not tool.hardware and kind not in {"recording", "simulation"},
-            process_key=f"tool:{key}",
-            stop_input=STOP_COMMAND if tool.module in COOPERATIVE_MODULES else None,
-            output_path=(values.get("output") or values.get("save"))
-            if key != "movement_capture"
-            else None,
+        alongside_monitor = key in ROBOT_MONITOR_COMPATIBLE_TOOLS and all(
+            process.key == ROBOT_MONITOR_KEY and not process.stopping
+            for process in gui._active_processes()
         )
-        if started:
-            output = values.get("output") or values.get("save")
-            if output or key not in {"dmp_comparison", "dmp_play"}:
-                self.last_output.set(str(output) if output else "")
-            self.action_status.set(
-                tool.title
-                + ": started. "
-                + (f"Output: {output}. " if output else "")
-                + "Progress and errors are in Activity."
+        def start(*, on_exit=None):
+            def maintenance_finished():
+                self.can_maintenance_pending = False
+                if on_exit is not None:
+                    on_exit()
+
+            if maintenance:
+                self.can_maintenance_pending = True
+            started = gui._start_program(
+                tool.title,
+                kind,
+                command,
+                parallel=maintenance or alongside_monitor or (
+                    not tool.hardware and kind not in {"recording", "simulation"}
+                ),
+                process_key=f"tool:{key}",
+                can_writer=can_writer,
+                on_exit=maintenance_finished if maintenance else None,
+                stop_input=STOP_COMMAND
+                if tool.module in COOPERATIVE_MODULES or tool.module == "benchmark_runtime.py"
+                else None,
+                **({"initial_input": initial_input} if initial_input is not None else {}),
+                output_path=(values.get("output") or values.get("save"))
+                if key != "movement_capture"
+                else None,
             )
-            if dialog is not None:
-                gui.background_tasks.cancel(f"tool-capability:{key}")
-                self.dialogs.pop(key, None)
-                dialog.destroy()
-        return started
+            if maintenance and not started:
+                self.can_maintenance_pending = False
+            if started:
+                output = values.get("output") or values.get("save")
+                if output or key not in {"dmp_comparison", "dmp_play", "v11_play"}:
+                    self.last_output.set(str(output) if output else "")
+                self.action_status.set(
+                    tool.title
+                    + ": started. "
+                    + (f"Output: {output}. " if output else "")
+                    + "Progress and errors are in Activity."
+                )
+                if dialog is not None and dialog.winfo_exists():
+                    gui.background_tasks.cancel(f"tool-capability:{key}")
+                    self.dialogs.pop(key, None)
+                    dialog.destroy()
+            return started
+
+        if writers:
+            return self._after_releasing_can(tool.title, writers, start)
+        return start()
 
     def open_output(self):
         value = self.last_output.get()

@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Include runtime resources without copying them into the source package."""
 
 from __future__ import annotations
@@ -17,6 +17,16 @@ RESOURCE_PATTERNS = (
     "examples/README.md",
     "firmware/README.md",
     "hardware/README.md",
+    "hardware/cad/**/README.md",
+    "hardware/pcb/**/README.md",
+    "scripts/orin/*.py",
+    "scripts/orin/*.sh",
+    "firmware/robot/**/CMakeLists.txt",
+    "firmware/robot/**/Kconfig.projbuild",
+    "firmware/robot/**/sdkconfig.defaults",
+    "firmware/robot/**/*.c",
+    "firmware/robot/**/*.h",
+    "firmware/robot/**/*.md",
     "scripts/README.md",
     "scripts/check_ble.py",
     "scripts/check_dual_imu.py",

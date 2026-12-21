@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Participant splits and causal windows from reviewed EMG recordings."""
 
 from __future__ import annotations

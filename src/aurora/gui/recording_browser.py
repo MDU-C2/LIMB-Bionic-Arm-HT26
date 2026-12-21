@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -25,8 +26,8 @@ class RecordingBrowserMixin(EmgToolsMixin):
         tab.rowconfigure(3, weight=1)
         self._heading(
             tab,
-            "Browse recordings",
-            "Find captured video, sensor data, and saved trajectories without searching folders.",
+            "Review recordings",
+            "Choose a trial to inspect its quality, preprocess signals, or replay it in the simulator.",
         )
         toolbar = ttk.Frame(tab, style="Page.TFrame")
         toolbar.grid(row=2, column=0, sticky="ew", pady=(0, 10))
@@ -43,8 +44,20 @@ class RecordingBrowserMixin(EmgToolsMixin):
             row=1, column=0, padx=(0, 7), pady=(8, 0)
         )
         ttk.Entry(toolbar, textvariable=self.recordings_filter).grid(
-            row=1, column=1, columnspan=3, sticky="ew", pady=(8, 0)
+            row=1, column=1, sticky="ew", pady=(8, 0)
         )
+        ttk.Button(toolbar, text="Saved library", command=self._open_review_library).grid(
+            row=1, column=2, padx=(8, 0), pady=(8, 0)
+        )
+        ttk.Button(toolbar, text="New captures", command=self._open_capture_library).grid(
+            row=1, column=3, padx=(8, 0), pady=(8, 0)
+        )
+        ttk.Checkbutton(
+            toolbar,
+            text="Trials and references only",
+            variable=self.review_trials_only,
+            command=self._refresh_recordings,
+        ).grid(row=2, column=1, sticky="w", pady=(8, 0))
 
         tree_card = ttk.Frame(tab, style="Card.TFrame", padding=8)
         tree_card.grid(row=3, column=0, sticky="nsew")
@@ -61,7 +74,7 @@ class RecordingBrowserMixin(EmgToolsMixin):
         ):
             self.recordings_tree.heading(column, text=title)
         self.recordings_tree.column("#0", width=470, minwidth=220)
-        self.recordings_tree.column("type", width=90, anchor="center")
+        self.recordings_tree.column("type", width=155, minwidth=135, anchor="center")
         self.recordings_tree.column("size", width=90, anchor="e")
         self.recordings_tree.column("modified", width=145, anchor="center")
         scrollbar = ttk.Scrollbar(tree_card, orient="vertical", command=self.recordings_tree.yview)
@@ -111,20 +124,43 @@ class RecordingBrowserMixin(EmgToolsMixin):
         initial = current if current.is_dir() else REPOSITORY_ROOT
         selected = filedialog.askdirectory(title="Select recordings folder", initialdir=initial)
         if selected:
-            self.recordings_root.set(display_path(Path(selected)))
-            self._refresh_recordings()
+            self.review_library.set(display_path(Path(selected)))
+            self._open_review_library()
+
+    def _open_review_library(self) -> None:
+        value = self.review_library.get().strip()
+        if not value:
+            self._browse_recordings_root()
+            return
+        self._switch_review_folder(value)
+
+    def _open_capture_library(self) -> None:
+        self._switch_review_folder(self.recording_output.get())
+
+    def _switch_review_folder(self, value) -> None:
+        self.session.selected_file = None
+        self.session.selected_trial = None
+        self.review_trials_only.set(True)
+        self.recordings_root.set(value)
+        self.recordings_filter.set("")
+        self._refresh_recordings()
+        self.notebook.select(self.tabs["recordings"])
 
     def _refresh_recordings(self) -> None:
         root_value = self.recordings_root.get().strip()
         root = project_path(root_value) if root_value else None
+        trials_only = self.review_trials_only.get()
         self.recordings_status.configure(text="Scanning recordings...")
 
         def scan(cancelled):
             files, metadata, error, truncated = [], {}, "", False
+            manifest_status = {}
             exists = root is not None and root.is_dir()
             if exists:
                 try:
-                    for path in root.rglob("*"):
+                    # Index every manifest before the raw-file display limit.
+                    candidates = root.rglob("trial.json") if trials_only else root.rglob("*")
+                    for path in candidates:
                         if cancelled.is_set():
                             return None
                         try:
@@ -138,13 +174,30 @@ class RecordingBrowserMixin(EmgToolsMixin):
                             continue
                         files.append(path)
                         metadata[path] = (stat.st_size, stat.st_mtime)
-                        if len(files) >= 2000:
+                        if path.name == "trial.json":
+                            try:
+                                with path.open(encoding="utf-8-sig") as stream:
+                                    manifest = json.load(stream)
+                                if not isinstance(manifest, dict):
+                                    raise ValueError("Invalid trial manifest")
+                                kind = (
+                                    "Reference"
+                                    if manifest.get("test_type") == "subject_reference"
+                                    else str(manifest.get("pace_condition") or "Trial").capitalize()
+                                )
+                                status = (
+                                    "Complete" if manifest.get("complete") is True else "Incomplete"
+                                )
+                                manifest_status[path] = f"{kind} · {status}"
+                            except (OSError, ValueError):
+                                manifest_status[path] = "Unreadable trial"
+                        if not trials_only and len(files) >= 2000:
                             truncated = True
                             break
                     files.sort(key=lambda path: metadata[path][1], reverse=True)
                 except OSError as failure:
                     error = f"Could not read folder: {failure}"
-            return files, metadata, error, truncated, exists
+            return files, metadata, error, truncated, exists, manifest_status
 
         def ready(result, error):
             if error is not None:
@@ -156,6 +209,7 @@ class RecordingBrowserMixin(EmgToolsMixin):
                     self.recordings_scan_error,
                     self.recordings_scan_truncated,
                     self._recording_root_exists,
+                    self.recording_manifest_status,
                 ) = result
             self._render_recordings()
 
@@ -201,7 +255,13 @@ class RecordingBrowserMixin(EmgToolsMixin):
                 "",
                 "end",
                 text=relative,
-                values=(path.suffix.lstrip(".").upper(), self._format_size(size_bytes), modified),
+                values=(
+                    getattr(self, "recording_manifest_status", {}).get(
+                        path, path.suffix.lstrip(".").upper()
+                    ),
+                    self._format_size(size_bytes),
+                    modified,
+                ),
             )
             self.recording_tree_paths[item] = path
             if path in selected_paths:
@@ -219,6 +279,8 @@ class RecordingBrowserMixin(EmgToolsMixin):
             message = "Showing the first 2,000 recording files; choose a narrower folder if needed"
         elif filter_text:
             message = f"Showing {len(visible)} of {len(self.recording_files)} files"
+        elif self.review_trials_only.get():
+            message = f"{len(visible)} trials and references"
         else:
             message = f"{len(visible)} recording file(s)"
         self.recordings_status.configure(text=message)

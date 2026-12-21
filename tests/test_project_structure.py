@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Keep local documentation links and source dependencies consistent."""
 
 from __future__ import annotations

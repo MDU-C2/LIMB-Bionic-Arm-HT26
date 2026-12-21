@@ -3,8 +3,17 @@
 AURORA is a student project at [Mälardalen University](https://www.mdu.se/)
 with the aim of developing a bionic arm for the rehabilitation of stroke
 survivors. The project continues the work started in LIMB. This repository
-contains the sensor firmware, recording tools, arm simulation and movement
-training code.
+contains the sensor and robot firmware, recording tools, arm simulation,
+movement training and CAN diagnostics.
+
+## Contributors
+
+- Majd Sheikh Mahmoud
+- Christian Mokhtar
+- Jonas Gerne
+- Oskar Lind
+- Cornelia Wahlman
+- Antonia Sofia Juric
 
 ## Platforms used
 
@@ -20,9 +29,10 @@ the app offline. Setup installs all app packages, checks the pose models and bui
 firmware; it needs internet. See the
 [setup notes](scripts/README.md) for direct launching and the macOS/Linux scripts.
 
-Follow the [workflow guide](docs/workflow-guide.md) to connect and inspect,
-prepare/calibrate, record or control, then review, process and export.
-Advanced Tools contains optional training, DMP/manual joints, diagnostics and firmware.
+Open **Instructions** in the Control Center for simulation, sensor recording
+and the physical LIMB arm. See the [workflow guide](docs/workflow-guide.md)
+for calibration, analysis, and replay. Use **Robot** for ESP32 builds and the
+offline Orin kit. See the [Orin guide](docs/orin.md) for the local CAN connection.
 See [architecture](docs/architecture.md) for code ownership and development conventions.
 
 ## Before recording
@@ -55,7 +65,7 @@ The main folders are:
 - [`src/aurora/recording/`](src/aurora/recording/README.md): sensor and camera recording, grip trials and EMG processing.
 - [`src/aurora/simulation/`](src/aurora/simulation/README.md): the arm simulation and playback.
 - [`src/aurora/ml/`](src/aurora/ml/README.md): movement profiles and EMG classifiers.
-- [`firmware/`](firmware/README.md): programs running on the ESP32-C3.
+- [`firmware/`](firmware/README.md): sensor and robot programs for ESP32 boards.
 - [`data/`](data/README.md): inherited movement recordings, kept separately.
 - [`docs/`](docs/README.md): setup, recording and simulation guides.
 - [`tests/`](tests/README.md): software checks.

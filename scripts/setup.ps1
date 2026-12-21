@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd
 param(
     [switch]$Start,
     [switch]$NoLaunch
@@ -61,7 +61,6 @@ try {
     $environmentFile = Join-Path $stateDirectory 'environment.yml'
     $env:MAMBA_ROOT_PREFIX = Join-Path $stateDirectory 'mamba'
     $env:AURORA_SETUP_DIRECTORY = $stateDirectory
-    @{ prefix = $prefix } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $projectState 'runtime.json') -Encoding UTF8
 
     if (-not (Test-Path -LiteralPath $micromamba)) {
         Write-Host 'Downloading the local Python environment manager...'
@@ -78,9 +77,13 @@ try {
     & $micromamba --no-rc $operation -y -p $prefix -f $environmentFile
     if ($LASTEXITCODE -ne 0) { throw 'Python environment installation failed.' }
 
-    $setupArguments = @('--install')
-    if (-not $NoLaunch) { $setupArguments += '--launch' }
-    & $micromamba --no-rc run -p $prefix python $setupScript @setupArguments
+    & $micromamba --no-rc run -p $prefix python $setupScript --install
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    # Keep a working Start.bat configuration if setup fails.
+    @{ prefix = $prefix } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $projectState 'runtime.json') -Encoding UTF8
+    if ($NoLaunch) { exit 0 }
+    & $micromamba --no-rc run -p $prefix python $setupScript --launch
     exit $LASTEXITCODE
 }
 catch {

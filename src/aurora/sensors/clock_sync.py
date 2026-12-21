@@ -1,4 +1,4 @@
-# Christian
+# Christian, Majd
 """Put BLE sample times on the PC clock so they can be matched to camera frames."""
 
 from __future__ import annotations

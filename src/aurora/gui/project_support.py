@@ -112,12 +112,13 @@ class TabDefinition:
 
 
 TAB_DEFINITIONS = (
-    TabDefinition("connections", "Connect & inspect", "_build_connections_tab"),
+    TabDefinition("info", "Instructions", "_build_info_tab"),
+    TabDefinition("simulation", "Simulation", "_build_simulation_tab"),
+    TabDefinition("robot", "Robot", "_build_robot_control_tab"),
+    TabDefinition("connections", "Sensors", "_build_connections_tab"),
     TabDefinition("recording", "Record", "_build_recording_tab"),
-    TabDefinition("simulation", "Control", "_build_simulation_tab"),
-    TabDefinition("recordings", "Review & export", "_build_recordings_tab"),
-    TabDefinition("advanced", "Advanced Tools", "_build_advanced_tools_tab"),
-    TabDefinition("info", "Help & status", "_build_info_tab"),
+    TabDefinition("recordings", "Review", "_build_recordings_tab"),
+    TabDefinition("advanced", "Tools", "_build_advanced_tools_tab"),
 )
 
 
@@ -332,6 +333,8 @@ def discover_firmware_projects() -> dict[str, FirmwareProject]:
         return projects
     for path in root.rglob("CMakeLists.txt"):
         directory = path.parent
+        if directory.is_relative_to(root / "robot/components"):
+            continue
         try:
             content = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:

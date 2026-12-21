@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Save repeated cup transfers without reconnecting the sensors."""
 
 from __future__ import annotations
@@ -80,7 +80,17 @@ def next_trial_number(subject_directory: Path, prefix="T") -> int:
 class CupTrialSession:
     """Keep the camera and raw BLE files together under one subject and trial."""
 
-    def __init__(self, output: Path, subject: str, side: str, reader, cv2, *, camera_metadata=None):
+    def __init__(
+        self,
+        output: Path,
+        subject: str,
+        side: str,
+        reader,
+        cv2,
+        *,
+        camera_metadata=None,
+        save_camera_media=True,
+    ):
         if not subject.strip() or safe_label(subject) != subject:
             raise ValueError("Use a subject ID such as S01, with letters, numbers, - or _.")
         self.subject = subject
@@ -102,6 +112,7 @@ class CupTrialSession:
         self._stopped_health = None
         self.calibration = {}
         self.camera_metadata = dict(camera_metadata or {})
+        self.save_camera_media = save_camera_media
         self.capture_paths = []
 
     @property
@@ -184,6 +195,7 @@ class CupTrialSession:
             "movement_labels": "not_reviewed",
             "task_completion_verified": False,
             **self.camera_metadata,
+            "camera_media_saved": self.save_camera_media,
             "calibration_status": {
                 "imu_bias_ready": bool(packet["imu_calibrated"]),
                 "emg_rest_ready": bool(self.reader.emg_estimator.calibrated),
@@ -206,6 +218,7 @@ class CupTrialSession:
             directory=self.path / "camera",
             metadata=self.metadata,
             raw_video=True,
+            save_media=self.save_camera_media,
         )
         try:
             self.camera.start()
@@ -349,8 +362,14 @@ class CupTrialSession:
             and not health.get("write_error")
             and not health.get("alignment_export_error")
             and not self.metadata.get("depth_interrupted")
-            and (not self.metadata["stereo_depth_enabled"] or camera.depth_frames)
-            and camera.video_frames
+            and camera.source_frames
+            and (not self.metadata["stereo_depth_enabled"] or camera.source_depth_frames)
+            and (not self.save_camera_media or camera.video_frames)
+            and (
+                not self.save_camera_media
+                or not self.metadata["stereo_depth_enabled"]
+                or camera.depth_frames
+            )
             and counts.get("emg")
             and counts.get("imu")
         )
@@ -396,6 +415,7 @@ class CupTrialSession:
             "camera_video_frame_count": camera.video_frames,
             "camera_source_frame_count": camera.source_frames,
             "camera_depth_frame_count": camera.depth_frames,
+            "camera_source_depth_frame_count": camera.source_depth_frames,
             "quality_review_required": True,
             "quality_flags": capture_quality_flags(final, health),
             **health,

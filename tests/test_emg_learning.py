@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check participant isolation, label integrity and live feature parity."""
 
 from __future__ import annotations

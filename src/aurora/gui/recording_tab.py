@@ -65,6 +65,7 @@ class RecordingTabMixin(
             for filename, _title, _description in MAINTAINED_SOURCES
         }
         self.recordings_root = self.session.review_root
+        self.review_trials_only = tk.BooleanVar(self, value=bool(self.review_library.get()))
         self.recordings_filter = tk.StringVar()
 
         self.recording_programs: dict[str, Path] = {}

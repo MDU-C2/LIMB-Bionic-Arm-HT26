@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Defaults shared by sensor control, recording and the app."""
 
 DEFAULT_BLE_DEVICE_NAME = "AURORA"

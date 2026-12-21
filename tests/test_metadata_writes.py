@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Keep the previous metadata readable when saving a replacement fails."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Run the complete Human Mimic pipeline on synthetic data in PyBullet."""
 
 from __future__ import annotations

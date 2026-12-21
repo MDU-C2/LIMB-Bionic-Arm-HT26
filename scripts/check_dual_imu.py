@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Verify live upper-arm/forearm IMUs and optional EMG from the ESP32 stream."""
 
 from __future__ import annotations

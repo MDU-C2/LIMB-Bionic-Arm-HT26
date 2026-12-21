@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Load and inspect the arm models inherited from LIMB-HT25."""
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 # Inspect saved signals
 
-In **Review & export**, select `trial.json` and press **Plot / export image**. Choose the signals, optional spectrum and PNG destination. Leave the image destination empty to open an interactive plot. The plot shows
+In **Review**, select `trial.json` and press **Plot / export image**. Choose the signals, optional spectrum and PNG destination. Leave the image destination empty to open an interactive plot. The plot shows
 raw EMG, upper-arm and forearm acceleration/gyroscope readings, and saved camera
 angle estimates. Use the toolbar to zoom, pan or save an image.
 

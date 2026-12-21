@@ -75,9 +75,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--depth", action="store_true", help="Use OAK-D stereo depth")
     parser.add_argument("--emg-model", type=Path, help="Explicitly selected, reviewed EMG bundle")
     parser.add_argument("--replay", type=Path, help="Replay a recorded cup trial without hardware")
+    parser.add_argument("--demo", choices=("cup", "gesture"), help="Play an offline scene demo")
+    parser.add_argument(
+        "--tracking-check", type=Path, help="New folder for a guided live tracking report"
+    )
     parser.add_argument("--table-width-cm", type=float, default=60)
     parser.add_argument("--table-depth-cm", type=float, default=60)
     args = parser.parse_args(argv)
+    if args.demo and (
+        args.mode != "kinematic"
+        or args.control != "keyboard"
+        or args.replay is not None
+        or args.side != "left"
+        or (args.table_width_cm, args.table_depth_cm) != (60, 60)
+    ):
+        parser.error("--demo uses the default left-arm kinematic keyboard scene and 60 cm table")
     if args.replay is not None:
         args.control = "camera-imu"
         args.transport = "ble"
@@ -85,6 +97,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if (args.telemetry_out is not None or args.torque_out is not None) and not dynamic_mode:
         parser.error("--telemetry-out and --torque-out require --mode dynamic")
     args.transport = args.transport or ("serial" if args.port else "ble")
+    if args.tracking_check is not None and (
+        args.control != "camera-imu"
+        or args.transport != "ble"
+        or not args.depth
+        or args.replay is not None
+    ):
+        parser.error("--tracking-check requires live BLE control and stereo depth")
     if args.emg_model is not None and (
         args.control != "camera-imu" or args.transport != "ble" or args.grip_source != "emg"
     ):
@@ -116,6 +135,7 @@ SAFE_REACH_DISTANCE_M = 0.10
 GRASP_CAPTURE_DISTANCE_M = 0.25
 TARGET_NORMAL_MASS_KG = 0.1
 TABLE_TOP_HEIGHT_M = 0.425
+GROUND_HEIGHT_M = -0.12
 TABLE_THICKNESS_M = 0.03
 TABLE_CENTER_XY = (0.0, 0.58)
 # The torso centerline is world X=0. Keep the left shoulder outside the
@@ -147,4 +167,17 @@ READY_POSE_DEG = {
     "wrist_rotation": 0.0,
 }
 LIVE_ALIGNMENT_POSE_DEG = dict(READY_POSE_DEG)
+LOWERED_POSE_DEG = {
+    "shoulder_x": 0.0,
+    "shoulder_y": LEFT_ARM_LIMITS_DEG["shoulder_y"].upper,
+    "shoulder_z": LEFT_ARM_LIMITS_DEG["shoulder_z"].lower,
+    "elbow_x": 0.0,
+    "wrist_rotation": 0.0,
+}
+TABLETOP_ENTRY_POSES_DEG = (
+    (45, -40, 0),
+    (45, -40, 40),
+    (45, -35, 40),
+    (45, -35, 45),
+)
 CAMERA_MODES = ("overview", "shoulder", "hand")

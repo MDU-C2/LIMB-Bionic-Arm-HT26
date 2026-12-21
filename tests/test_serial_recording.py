@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Retain USB bytes, receipt times and partial captures without live hardware."""
 
 from __future__ import annotations

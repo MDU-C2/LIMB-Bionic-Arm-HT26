@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Play a four-joint DMP trajectory and optional grip on the LIMB PyBullet model."""
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def speed_limited_step_times(
         grip = np.asarray(grip_trajectory, dtype=float)
         if grip.shape != (len(trajectory),) or not np.all(np.isfinite(grip)):
             raise ValueError("Grip trajectory must have one finite value per arm sample")
-        if not np.all((0 <= grip) & (grip <= 1)):
+        if not np.all((grip >= 0) & (grip <= 1)):
             raise ValueError("Grip trajectory must be normalized between 0 and 1")
         normalized_speed = shared_grip_step(1.0, 1.0, 1.0)
         step_times[1:] = np.maximum(

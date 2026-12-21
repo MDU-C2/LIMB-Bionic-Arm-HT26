@@ -17,6 +17,7 @@ artifacts/models/*
 .mypy_cache/
 .ruff_cache/
 outputs/
+/AURORA-Orin-Offline*.zip
 *.log
 .DS_Store
 Thumbs.db
@@ -25,3 +26,7 @@ firmware/**/.pio/
 firmware/**/sdkconfig
 firmware/**/sdkconfig.old
 firmware/**/sdkconfig.*-*
+PCB_Designs/**/*.kicad_prl
+PCB_Designs/**/fp-info-cache
+PCB_Designs/**/*-backups/
+PCB_Designs/**/* (Security copy)

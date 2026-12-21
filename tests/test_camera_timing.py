@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check that tracking time does not move saved frame timestamps."""
 
 from __future__ import annotations

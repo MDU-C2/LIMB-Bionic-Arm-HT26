@@ -15,6 +15,26 @@ FRAME_SIZE = (640, 480)
 
 
 DEPTH_SIZE = (640, 400)
+TWIN_MODES = ("performance", "balanced", "high-accuracy")
+
+
+def configure_twin_depth(stereo, dai, mode):
+    """Keep the original recorder defaults when no twin mode was selected."""
+    if mode not in TWIN_MODES:
+        raise ValueError(f"Unknown twin camera mode {mode}")
+    high = mode == "high-accuracy"
+    config = stereo.initialConfig
+    config.setSubpixelFractionalBits(5 if high else 3)
+    config.setMedianFilter(dai.MedianFilter.MEDIAN_OFF if high else dai.MedianFilter.KERNEL_3x3)
+    filters = config.postProcessing
+    temporal = filters.temporalFilter
+    temporal.enable = mode != "performance"
+    temporal.alpha = .45 if high else .7
+    temporal.persistencyMode = temporal.PersistencyMode.PERSISTENCY_OFF
+    spatial = filters.spatialFilter
+    spatial.enable = high
+    spatial.holeFillingRadius = 0
+    spatial.numIterations = 1
 
 
 VIDEO_FPS = 25.0
@@ -165,7 +185,7 @@ def require_pose_model(mp, complexity: int) -> None:
         )
 
 
-def build_pipeline(dai, use_depth: bool = False):
+def build_pipeline(dai, use_depth: bool = False, *, mode=None):
     """Run RGB tracking; add stereo only when explicitly requested."""
     try:
         pipeline = dai.Pipeline()
@@ -177,20 +197,37 @@ def build_pipeline(dai, use_depth: bool = False):
             ) from error
         raise
     try:
-        return _configure_pipeline(pipeline, dai, use_depth)
+        return _configure_pipeline(pipeline, dai, use_depth, mode)
     except Exception:
         with contextlib.suppress(Exception):
             pipeline.stop()
         raise
 
 
-def _configure_pipeline(pipeline, dai, use_depth):
+def open_camera(stack, *, stereo, mode=None):
+    configure_depthai_runtime()
+    import depthai as dai
+
+    pipeline, rgb, depth = build_pipeline(dai, use_depth=stereo, mode=mode)
+    pipeline.start()
+    stack.callback(pipeline.stop)
+    intrinsics = None
+    if stereo:
+        calibration = pipeline.getDefaultDevice().readCalibration()
+        intrinsics = calibration.getCameraIntrinsics(dai.CameraBoardSocket.CAM_A, *FRAME_SIZE)
+    return PreviewFrames(), rgb, depth, intrinsics
+
+
+def _configure_pipeline(pipeline, dai, use_depth, mode=None):
+    stereo_size = (640, 480) if mode == "high-accuracy" else DEPTH_SIZE
+    # Native 480p with both filters outruns paired delivery at 25 Hz on OAK-D Lite.
+    fps = 12.0 if mode == "high-accuracy" else VIDEO_FPS
     color = pipeline.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_A)
     color_output = color.requestOutput(
         FRAME_SIZE,
         # NV12 halves colour traffic. BGR + aligned depth can saturate USB 2.
         type=dai.ImgFrame.Type.NV12,
-        fps=VIDEO_FPS,
+        fps=fps,
         enableUndistortion=use_depth,
     )
     video_queue = color_output.createOutputQueue(maxSize=2, blocking=False)
@@ -198,14 +235,16 @@ def _configure_pipeline(pipeline, dai, use_depth):
         return pipeline, video_queue, None
     mono_left = pipeline.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_B)
     mono_right = pipeline.create(dai.node.Camera).build(dai.CameraBoardSocket.CAM_C)
-    left_output = mono_left.requestOutput(DEPTH_SIZE, type=dai.ImgFrame.Type.GRAY8, fps=VIDEO_FPS)
-    right_output = mono_right.requestOutput(DEPTH_SIZE, type=dai.ImgFrame.Type.GRAY8, fps=VIDEO_FPS)
+    left_output = mono_left.requestOutput(stereo_size, type=dai.ImgFrame.Type.GRAY8, fps=fps)
+    right_output = mono_right.requestOutput(stereo_size, type=dai.ImgFrame.Type.GRAY8, fps=fps)
     stereo = pipeline.create(dai.node.StereoDepth)
     # The default v3 preset enables expensive post-processing/subpixel work.
     # Keep the RVC2 OAK-D within its live RGB + stereo processing budget.
     stereo.setDefaultProfilePreset(dai.node.StereoDepth.PresetMode.FAST_DENSITY)
-    stereo.setSubpixel(False)
+    stereo.setSubpixel(True)
     stereo.setLeftRightCheck(True)
+    if mode is not None:
+        configure_twin_depth(stereo, dai, mode)
     left_output.link(stereo.left)
     right_output.link(stereo.right)
     # Align depth to the same RGB stream used for tracking.

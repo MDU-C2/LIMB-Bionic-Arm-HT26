@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Plot received BLE samples using the existing preview drawing code."""
 
 from __future__ import annotations

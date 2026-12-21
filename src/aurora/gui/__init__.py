@@ -1,2 +1,2 @@
-# Christian och Majd
+# Majd, Christian
 """AURORA desktop control center."""

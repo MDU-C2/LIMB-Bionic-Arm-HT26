@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Read BLE sensors in the background and share the latest values."""
 
 from __future__ import annotations

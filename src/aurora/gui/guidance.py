@@ -1,3 +1,4 @@
+# Majd, Christian
 """Local vector illustrations shared by operator and participant views."""
 
 from __future__ import annotations

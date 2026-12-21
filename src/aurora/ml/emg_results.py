@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Plot held-out participant scores from a saved EMG training run."""
 
 from __future__ import annotations

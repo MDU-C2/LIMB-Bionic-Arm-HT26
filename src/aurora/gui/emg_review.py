@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Review raw EMG intervals with the saved trial video."""
 
 from __future__ import annotations

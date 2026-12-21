@@ -1,8 +1,10 @@
+# Majd
 """Check session continuity and illustrations against the recorder's timed movements."""
 
 from __future__ import annotations
 
 import json
+import sys
 import tempfile
 import tkinter as tk
 import unittest
@@ -45,7 +47,7 @@ class ProtocolViewTests(unittest.TestCase):
         self.assertEqual(guide.view()["movement"], "CUP")
         guide.finish()
         self.assertEqual(guide.view()["progress"], 0)
-        now[0] += 10_000_000_000
+        now[0] += 5_000_000_000
         self.assertEqual(guide.view()["progress"], 0.5)
 
     def test_status_is_a_view_of_backend_flags_without_inferring_readiness_from_words(self):
@@ -77,6 +79,28 @@ class SessionTests(unittest.TestCase):
         self.path = Path(self.temporary.name) / "preferences.json"
         self.session = ApplicationSession(self.root, self.path)
         self.addCleanup(self.session.close)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows login preferences")
+    def test_orin_login_is_saved_and_bound_to_host(self):
+        self.session.variables["robot_orin_host"].set("tester@orin")
+        self.session.orin_password.set("test-password-123")
+        self.session.save()
+        saved = self.path.read_text(encoding="utf-8")
+        self.assertEqual(json.loads(saved)["orin_login"]["password"], "test-password-123")
+        restored = ApplicationSession(self.root, self.path)
+        self.addCleanup(restored.close)
+        self.assertEqual(restored.variables["robot_orin_host"].get(), "tester@orin")
+        self.assertEqual(restored.orin_password.get(), "test-password-123")
+        restored.variables["robot_orin_host"].set("other@orin")
+        self.assertEqual(restored.orin_password.get(), "")
+        document = json.loads(saved)
+        document["preferences"]["robot_orin_host"] = "other@orin"
+        self.path.write_text(json.dumps(document), encoding="utf-8")
+        changed = ApplicationSession(self.root, self.path)
+        self.addCleanup(changed.close)
+        self.assertEqual(changed.orin_password.get(), "")
+        restored.save()
+        self.assertNotIn("orin_login", json.loads(self.path.read_text(encoding="utf-8")))
 
     def test_preferences_restore_inputs_but_never_live_validity_or_previous_trial(self):
         self.session.variables["recording_subject"].set("S07")

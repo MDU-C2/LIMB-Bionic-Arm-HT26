@@ -29,7 +29,7 @@ The participant can use the larger guidance window or follow the operator.
 3. The subject moves the cup to 3, places it inside the circle and releases it.
 4. The subject moves the empty hand to 4. This ends the movement.
 
-The same movement is recorded at three separate paces:
+The recording tool supports three paces:
 
 | Pace | Instruction |
 | --- | --- |
@@ -45,9 +45,8 @@ requested pace and keeps the empty hand at 4 until the recording ends.
 
 ## Repetitions and rest
 
-The subject completes one practice attempt, then three recordings at each pace.
-The operator confirms the requested pace before each attempt. The subject rests
-for at least 20 seconds between recordings. The cup and hand return to their
+The operator confirms the requested pace before each attempt. Allow at least
+10 seconds of rest between recordings. The cup and hand return to their
 starting positions before the next start signal.
 
 If the cup is dropped, the sequence is incorrect or a sensor moves, the operator

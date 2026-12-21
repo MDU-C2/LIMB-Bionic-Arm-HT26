@@ -1,3 +1,4 @@
+# Majd, Christian
 """Pure current and fixed legacy IMU wire adapters."""
 
 from __future__ import annotations

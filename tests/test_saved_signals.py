@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check raw plotting, clock alignment and spectra without connected sensors."""
 
 from __future__ import annotations

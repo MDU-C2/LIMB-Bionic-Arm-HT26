@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Convert Human Mimic movement progress into phase-selected DMP targets."""
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ def _channel_vector(
     if not np.all(np.isfinite(result)):
         raise ValueError(f"{name} must contain only finite values")
     if channel_count == MIMIC_CHANNEL_COUNT and not np.all(
-        (0 <= result[MIMIC_JOINT_COUNT:]) & (result[MIMIC_JOINT_COUNT:] <= 1)
+        (result[MIMIC_JOINT_COUNT:] >= 0) & (result[MIMIC_JOINT_COUNT:] <= 1)
     ):
         raise ValueError(f"{name} EMG and grip channels must be between 0 and 1")
     result = result.copy()

@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Run a bounded live-control check and save the last sensor values and errors."""
 
 from __future__ import annotations

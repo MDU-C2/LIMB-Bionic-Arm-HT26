@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Build from a source archive and check an installed copy outside the checkout."""
 
 from __future__ import annotations
@@ -86,7 +86,20 @@ assert DOCUMENTATION_FILE.is_file()
 assert (RESOURCE_DIRECTORY / 'README.md').is_file()
 assert (RESOURCE_DIRECTORY / 'examples/simulation/demo/angles.npz').is_file()
 assert len(discover_recording_programs()) >= 4
-assert len(discover_firmware_projects()) == 1
+firmware_paths = {
+    project.directory.relative_to(RESOURCE_DIRECTORY).as_posix()
+    for project in discover_firmware_projects().values()
+}
+assert firmware_paths == {
+    'firmware/high_rate_emg_imu',
+    'firmware/robot/elbow_can_test',
+    'firmware/robot/elbow_open_loop_test',
+    'firmware/robot/robot_elbow_module',
+    'firmware/robot/robot_elbow_module/test',
+    'firmware/robot/robot_hand_motor_module',
+    'firmware/robot/robot_shoulder_module',
+    'firmware/robot/robot_shoulder_module/test',
+}, firmware_paths
 from aurora.gui.tool_catalog import TOOLS
 from aurora.gui.workflow_tools import WorkflowTools
 package_arguments = list(sys.argv)

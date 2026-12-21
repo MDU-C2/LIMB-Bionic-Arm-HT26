@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Causal raw-EMG filtering; state survives BLE packet boundaries."""
 
 from __future__ import annotations

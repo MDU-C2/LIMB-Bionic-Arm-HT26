@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Verify high-rate serial alignment and BLE packet decoding."""
 
 from __future__ import annotations

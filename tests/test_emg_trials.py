@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check grip cues, labels and signal features without hardware."""
 
 from __future__ import annotations

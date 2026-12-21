@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check guided calibration and the live controller without hardware."""
 
 from __future__ import annotations

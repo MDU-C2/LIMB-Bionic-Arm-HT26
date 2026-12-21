@@ -59,6 +59,7 @@ class PhysicsMixin:
             p.performCollisionDetection()
 
         self.measured_angles_deg = {}
+        self.joint_measurement_valid = True
 
         try:
             for name, index in self.joint_indices.items():
@@ -66,6 +67,7 @@ class PhysicsMixin:
                 self.measured_angles_deg[name] = rad_to_deg(state[0])
                 self.measured_motor_torque[name] = state[3] if self.dynamic_mode else 0.0
         except p.error:
+            self.joint_measurement_valid = False
             for name in self.joint_indices:
                 self.measured_angles_deg[name] = 0.0
                 self.measured_motor_torque[name] = 0.0

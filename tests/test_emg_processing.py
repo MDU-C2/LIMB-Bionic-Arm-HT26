@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check the recorded EMG pipeline without connecting any sensors."""
 
 from __future__ import annotations

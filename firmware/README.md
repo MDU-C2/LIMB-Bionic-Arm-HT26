@@ -8,3 +8,5 @@ Build and flash it from the app's Firmware tab, or use ESP-IDF or PlatformIO.
 The firmware uses ESP-IDF and NimBLE.
 
 See the [firmware setup](high_rate_emg_imu/README.md) for the commands and pins.
+
+See [robot firmware](robot/README.md) for controller and CAN test projects.

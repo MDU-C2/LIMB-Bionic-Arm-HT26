@@ -1,3 +1,4 @@
+# Majd
 """Exercise desktop forms through real offline workers and their saved artifacts."""
 
 from __future__ import annotations
@@ -16,13 +17,16 @@ import unittest
 import zipfile
 from pathlib import Path
 from tkinter import ttk
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 
 from aurora.gui.app import ProjectGui
+from aurora.gui.project_tabs import ROBOT_MONITOR_KEY
 from aurora.gui.tool_catalog import arguments_for
 from aurora.gui.workflow_tools import WorkflowTools
+from aurora.robot import motor_test
 
 
 def button(parent, text):
@@ -202,6 +206,299 @@ class NativeWorkflowTests(unittest.TestCase):
         for item, path in self.gui.recording_tree_paths.items():
             if path == self.trial / "trial.json":
                 self.gui.recordings_tree.selection_set(item)
+
+    def test_serial_monitor_and_motor_panel_can_start_in_either_order(self):
+        self.gui.robot_orin_host.set("robot@orin")
+        self.gui.serial_port.set("COM9")
+        motor = SimpleNamespace(key="tool:motor_test", name="Manual motor test",
+                                kind="simulation", stopping=False)
+        monitor = SimpleNamespace(key=ROBOT_MONITOR_KEY, name="Serial monitor",
+                                   kind="serial-monitor", stopping=False, usb_port="COM9",
+                                   log_path=None, process=Mock())
+        monitor.process.poll.return_value = None
+        unrelated = SimpleNamespace(key="analysis:review", kind="analysis", stopping=False)
+        with (
+            patch.object(self.gui, "_active_processes") as active,
+            patch.object(self.gui, "_start_program", return_value=True) as launch,
+            patch.object(self.gui, "_stop_processes") as stop,
+        ):
+            active.side_effect = lambda kind=None: [motor, unrelated] if kind is None else []
+            self.gui._update_controls()
+            self.assertTrue(self.gui.monitor_button.instate(["!disabled"]))
+            self.assertTrue(self.gui.flash_button.instate(["disabled"]))
+            self.gui.monitor_button.invoke()
+            self.assertEqual(launch.call_args.kwargs["process_key"], ROBOT_MONITOR_KEY)
+            self.assertEqual(launch.call_args.args[1], "serial-monitor")
+            self.assertTrue(launch.call_args.kwargs["parallel"])
+            view = self.gui.robot_monitor_window
+            self.assertTrue(view.window.winfo_exists())
+            launch.call_args.kwargs["on_line"]("Hand CAN RX ready\n")
+            self.assertIn("Hand CAN RX ready", view.log.get("1.0", "end"))
+            self.assertNotIn("Hand CAN RX ready", self.gui.log.get("1.0", "end"))
+
+            active.side_effect = lambda kind=None: [monitor] if kind in (None, "serial-monitor") else []
+            self.gui._open_live_robot_panel()
+            self.assertEqual(launch.call_args.kwargs["process_key"], "tool:motor_test")
+            self.assertTrue(launch.call_args.kwargs["parallel"])
+
+            active.side_effect = lambda kind=None: [motor, monitor] if kind is None else []
+            self.gui._update_controls()
+            self.assertEqual(self.gui.monitor_button.cget("text"), "Show serial monitor")
+            with patch.dict(self.gui.processes, {ROBOT_MONITOR_KEY: monitor}):
+                view.window.withdraw()
+                self.gui.monitor_button.invoke()
+                self.assertIs(self.gui.robot_monitor_window, view)
+                stop.assert_not_called()
+                view.monitor_button.invoke()
+                stop.assert_called_once_with([monitor])
+                monitor.stopping = True
+                self.gui._update_controls()
+                self.assertTrue(view.monitor_button.instate(["disabled"]))
+                self.assertTrue(self.gui.monitor_button.instate(["!disabled"]))
+
+    def test_serial_window_routes_child_output_and_keeps_a_saved_log(self):
+        self.gui.serial_port.set("COM9")
+        real_start = self.gui._start_program
+
+        def start_fixture(name, kind, command, **options):
+            output = (
+                "print('Listening on COM9 at 115200 baud.');"
+                "print('Reconnected on COM10 at 115200 baud.');"
+                "print('Received CAN 0x163: Index STOP handled')"
+            )
+            return real_start(name, kind, [sys.executable, "-u", "-c", output], **options)
+
+        with (
+            patch.object(self.gui, "_start_program", side_effect=start_fixture),
+            patch.object(self.gui, "_stop_serial_dashboard") as stop_sensors,
+            patch.object(self.gui, "_stop_ble_dashboard") as stop_ble,
+        ):
+            self.gui.monitor_button.invoke()
+            managed = self.gui.processes[ROBOT_MONITOR_KEY]
+            self.addCleanup(managed.log_path.unlink, missing_ok=True)
+            self.pump(lambda: ROBOT_MONITOR_KEY not in self.gui.processes)
+            stop_sensors.assert_not_called()
+            stop_ble.assert_not_called()
+
+        view = self.gui.robot_monitor_window
+        line = "Received CAN 0x163: Index STOP handled"
+        self.assertIn(line, view.log.get("1.0", "end"))
+        self.assertIn(line, managed.log_path.read_text(encoding="utf-8"))
+        self.assertNotIn(f"[{managed.name}] {line}", self.gui.log.get("1.0", "end"))
+        self.assertEqual(view.port.get(), "COM10")
+        self.assertEqual(managed.usb_port, "COM10")
+        self.assertEqual(view.monitor_button.cget("text"), "Start monitoring")
+        self.assertTrue(view.log_button.instate(["!disabled"]))
+
+    def test_can_maintenance_preserves_serial_monitor_and_other_programs(self):
+        host = {"host": "robot@orin", "channel": "can0"}
+        self.gui.robot_orin_host.set(host["host"])
+        monitor = SimpleNamespace(key=ROBOT_MONITOR_KEY, kind="firmware", can_writer=False, stopping=False)
+        preview = SimpleNamespace(key="tool:other", kind="simulation", can_writer=False)
+        motor = SimpleNamespace(key="tool:motor_test", name="Manual motor test", stopping=False,
+                                can_writer=True, process=Mock(), can_pause_token=None)
+        probe = SimpleNamespace(key="tool:elbow_can", name="CAN probe", can_writer=True, process=Mock())
+        motor.process.poll.return_value = None
+        probe.process.poll.return_value = None
+        with (
+            patch.object(self.gui, "_active_processes", return_value=[monitor, preview]) as active,
+            patch.object(self.gui, "_start_program", return_value=True) as launch,
+            patch.object(self.gui, "_stop_processes") as stop,
+            patch.object(self.gui, "after") as schedule,
+            patch.object(self.gui, "_send_process_input", return_value=True) as send,
+            patch.dict(self.gui.processes, {motor.key: motor}),
+            patch("tkinter.messagebox.askyesno", return_value=True),
+            patch("tkinter.messagebox.showinfo"),
+        ):
+            self.assertTrue(self.gui.workflow.launch("robot_can_start", host))
+            self.assertEqual(launch.call_args.args[1], "analysis")
+            self.assertTrue(launch.call_args.kwargs["parallel"])
+            stop.assert_not_called()
+            self.assertTrue(self.gui.workflow.can_maintenance_pending)
+            launch.call_args.kwargs["on_exit"]()
+            launch.reset_mock()
+
+            active.return_value.extend([motor, probe])
+            self.assertTrue(self.gui.workflow.launch("robot_can_restart", host))
+            stop.assert_called_once_with([probe])
+            self.assertFalse(self.gui.workflow.launch("robot_can_start", host))
+            launch.assert_not_called()
+            self.assertEqual(send.call_args.args[0], motor.key)
+            pause = json.loads(send.call_args.args[1])
+            self.assertEqual(pause["command"], "pause-can")
+            finish = schedule.call_args.args[1]
+            finish()
+            launch.assert_not_called()
+            motor.can_pause_token = pause["token"]
+            finish()
+            launch.assert_not_called()
+            probe.process.poll.return_value = 0
+            finish()
+            self.assertEqual(launch.call_args.kwargs["process_key"], "tool:robot_can_restart")
+            self.assertTrue(launch.call_args.kwargs["parallel"])
+            self.assertTrue(self.gui.workflow.can_maintenance_pending)
+            launch.call_args.kwargs["on_exit"]()
+            self.assertFalse(self.gui.workflow.can_maintenance_pending)
+            self.assertEqual(json.loads(send.call_args.args[1]), {**pause, "command": "resume-can"})
+            self.assertIsNone(motor.process.poll())
+
+    def test_motor_panel_reconnects_without_replaying_and_can_use_boot_reference(self):
+        panel = tk.Toplevel(self.root)
+        panel.withdraw()
+        self.addCleanup(lambda: panel.destroy() if panel.winfo_exists() else None)
+        first, second = Mock(), Mock()
+        for connection in (first, second):
+            connection.process.poll.return_value = None
+            connection.shutdown.return_value = True
+            connection.drain.side_effect = [
+                iter(({"event": "ready", "version": 4, "can_state": "ERROR-ACTIVE"},
+                      {"event": "motion_session", "state": "enabled"},
+                      {"event": "angle", "axis": "elbow", "angle": 4.0})),
+                *[iter(()) for _ in range(40)],
+            ]
+        with (
+            patch("aurora.robot.motor_test.tk.Tk", return_value=panel),
+            patch("aurora.robot.motor_test.RemoteBench", side_effect=[first, second]) as connect,
+            patch("aurora.robot.motor_test.enable_ctrl_break_as_interrupt") as controls,
+            patch("sys.argv", ["motor_test", "--live", "--manual-zero", "--host", "robot@orin",
+                               "--verified", "elbow"]),
+            patch("builtins.print") as output,
+        ):
+            def exercise():
+                zero = button(panel, "Set current pose as 0°")
+                send = button(panel, "SEND ENTERED TARGETS")
+                self.pump(lambda: zero.instate(["!disabled"]))
+                zero.invoke()
+                target = panel.grid_slaves(row=2, column=2)[0]
+                target.insert(0, "2")
+                self.assertTrue(send.instate(["!disabled"]))
+                queue_message = controls.call_args.kwargs["on_command"]
+                queue_message({"command": "pause-can", "token": "test-token"})
+                self.pump(lambda: first.shutdown.called)
+                self.assertTrue(send.instate(["disabled"]))
+                output.assert_any_call("[AURORA-CAN-PAUSED] test-token", flush=True)
+                queue_message({"command": "resume-can", "token": "test-token"})
+                self.pump(lambda: connect.call_count == 2 and zero.instate(["!disabled"]))
+                self.assertTrue(panel.winfo_exists())
+                self.assertEqual(target.get(), "2")
+                self.assertTrue(send.instate(["!disabled"]))
+                second.send.assert_not_called()
+                send.invoke()
+                self.assertEqual(second.send.call_args.kwargs["target"], -2.0)
+
+            with patch.object(panel, "mainloop", side_effect=exercise):
+                motor_test.main()
+
+    def test_teach_elbow_limits_survive_setting_a_movement_zero(self):
+        from aurora.robot import motor_test, taught_limits
+
+        panel = tk.Toplevel(self.root)
+        panel.withdraw()
+        self.addCleanup(lambda: panel.destroy() if panel.winfo_exists() else None)
+        connection = Mock()
+        connection.process.poll.return_value = None
+        connection.shutdown.return_value = True
+        angle = [0.0]
+        connection.drain.side_effect = lambda **_: iter((
+            {"event": "ready", "version": 5, "can_state": "ERROR-ACTIVE"},
+            {"event": "motion_session", "state": "enabled"},
+            {"event": "joint_steps", "axis": "elbow", "count": int(angle[0] * 250), "steps_per_degree": 250},
+            {"event": "angle", "axis": "elbow", "angle": angle[0]},
+        ))
+        with (
+            patch("aurora.robot.motor_test.tk.Tk", return_value=panel),
+            patch("aurora.robot.motor_test.RemoteBench", return_value=connection),
+            patch("aurora.robot.motor_test.enable_ctrl_break_as_interrupt"),
+            patch("aurora.robot.motor_test.messagebox.askyesno", return_value=True),
+            patch.object(taught_limits, "PROFILE_PATH", self.trial.parent / "test-robot-limits.json"),
+            patch("sys.argv", ["motor_test", "--live", "--manual-zero", "--host", "teaching@orin",
+                               "--verified", "elbow"]),
+        ):
+            def exercise():
+                zero = button(panel, "Set current pose as 0°")
+                self.pump(lambda: zero.instate(["!disabled"]))
+                button(panel, "Teach limits…").invoke()
+                zero.invoke()
+                save = button(panel, "Save entered limits")
+                entries = [item for item in save.master.winfo_children() if isinstance(item, ttk.Entry)]
+                entries[0].insert(0, "0")
+                entries[1].insert(0, "4")
+                save.invoke()
+                self.assertEqual(taught_limits.load_profile("teaching@orin", "can0"), {"elbow": [0, 4]})
+                angle[0] = -1
+                reading = panel.grid_slaves(row=2, column=1)[0]
+                self.pump(lambda: "+250 steps" in reading.cget("text"))
+                zero.invoke()
+                target = panel.grid_slaves(row=2, column=2)[0]
+                send = button(panel, "SEND ENTERED TARGETS")
+                next(item for child in panel.winfo_children() for item in child.winfo_children()
+                     if isinstance(item, ttk.Checkbutton) and item.cget("text") == "Arm targets in steps").invoke()
+                target.insert(0, "-250")
+                self.assertTrue(send.instate(["disabled"]))
+                target.delete(0, "end")
+                target.insert(0, "250")
+                self.assertTrue(send.instate(["!disabled"]))
+                send.invoke()
+                self.assertEqual(connection.send.call_args.kwargs["target"], -2.0)
+                self.assertEqual(connection.send.call_args.kwargs["target_steps"], -500)
+                button(panel, "Done").invoke()
+
+            with patch.object(panel, "mainloop", side_effect=exercise):
+                motor_test.main()
+
+    def test_timed_hand_control_works_without_optional_pwm_reports(self):
+        from aurora.robot import motor_test
+
+        panel = tk.Toplevel(self.root)
+        panel.withdraw()
+        self.addCleanup(lambda: panel.destroy() if panel.winfo_exists() else None)
+        connection = Mock()
+        connection.process.poll.return_value = None
+        connection.shutdown.return_value = True
+        events = iter(({"event": "ready", "version": 5, "can_state": "ERROR-ACTIVE"},))
+        enabled_event = {"event": "motion_session", "state": "enabled"}
+        connection.drain.return_value = events
+        with (
+            patch("aurora.robot.motor_test.tk.Tk", return_value=panel),
+            patch("aurora.robot.motor_test.RemoteBench", return_value=connection),
+            patch("aurora.robot.motor_test.enable_ctrl_break_as_interrupt"),
+            patch("aurora.robot.motor_test.load_profile", return_value={}),
+            patch("sys.argv", ["motor_test", "--live", "--manual-zero", "--host", "robot@orin",
+                               "--verified", "wrist", "index", "middle"]),
+        ):
+            def exercise():
+                open_hand = button(panel, "Open hand")
+                self.pump(lambda: button(panel, "Enable motion").instate(["!disabled"]))
+                self.assertTrue(open_hand.instate(["disabled"]))
+                connection.drain.return_value = iter((enabled_event,))
+                self.pump(lambda: open_hand.instate(["!disabled"]))
+                open_hand.invoke()
+                self.assertEqual(connection.send.call_args.args, ("pose",))
+                self.assertEqual(connection.send.call_args.kwargs["targets"], [
+                    {"axis": "index", "target": 0.0, "speed": 25.0},
+                    {"axis": "middle", "target": 0.0, "speed": 25.0},
+                ])
+                wrist_row = 2 + 4
+                panel.grid_slaves(row=wrist_row, column=2)[0].insert(0, "20")
+                button(panel, "SEND ENTERED TARGETS").invoke()
+                connection.send.assert_called_with("move", axis="wrist", target=20.0, speed=25.0)
+                connection.drain.return_value = iter((
+                    *({"event": "stopped", "axis": axis, "reason": "Timed servo STOP submitted"}
+                      for axis in ("wrist", "index", "middle")),
+                    {"event": "servo_pwm", "axis": "wrist", "pulse": 1500, "lower": 500, "upper": 2500},
+                    {"event": "servo_pwm", "axis": "index", "pulse": 1900, "lower": 1100, "upper": 1900},
+                    {"event": "servo_pwm", "axis": "middle", "pulse": 1700, "lower": 800, "upper": 1700},
+                ))
+                reading = panel.grid_slaves(row=wrist_row, column=1)[0]
+                self.pump(lambda: "70.0° output" in reading.cget("text"))
+                button(panel, "Set current pose as 0°").invoke()
+                self.assertEqual(reading.cget("text"), "0.00°")
+                panel.grid_slaves(row=wrist_row, column=2)[0].insert(0, "-10")
+                button(panel, "SEND ENTERED TARGETS").invoke()
+                connection.send.assert_called_with("move", axis="wrist", target=60.0, speed=25.0)
+
+            with patch.object(panel, "mainloop", side_effect=exercise):
+                motor_test.main()
 
     def pump(self, condition, timeout=30):
         deadline = time.monotonic() + timeout

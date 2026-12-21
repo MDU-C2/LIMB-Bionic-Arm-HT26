@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Guide a grip trial and save labels beside the raw recording."""
 
 from __future__ import annotations

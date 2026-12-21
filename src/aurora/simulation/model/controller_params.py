@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Simulation gains and torque caps, not measured actuator ratings."""
 
 ARM_MOTOR_FORCE_NM = {

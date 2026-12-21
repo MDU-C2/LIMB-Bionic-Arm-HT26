@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Orchestrate the complete sensor-to-DMP Human Mimic pipeline."""
 
 from __future__ import annotations

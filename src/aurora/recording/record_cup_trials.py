@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Keep camera and BLE open while recording a subject's cup transfers."""
 
 from __future__ import annotations
@@ -63,6 +63,7 @@ class CupRecorder:
             live.reader,
             live.cv2,
             camera_metadata=live.camera_metadata() if hasattr(live, "camera_metadata") else {},
+            save_camera_media=getattr(args, "save_camera_media", False),
         )
         self.guide = self.new_trial_guide()
         self.pending_protocol = {}
@@ -787,6 +788,9 @@ def main() -> int:
     )
     parser.add_argument("--baseline", type=float, default=BASELINE_SECONDS)
     parser.add_argument("--countdown", type=float, default=COUNTDOWN_SECONDS)
+    parser.add_argument(
+        "--save-camera-media", action="store_true", help="Also save RGB video and depth maps"
+    )
     parser.add_argument("--rest", type=float, default=REST_SECONDS)
     parser.add_argument("--preview-position", type=int, nargs=2, default=None)
     parser.add_argument("--shoulder-twist-axis", choices=TWIST_AXES, default=DEFAULT_TWIST_AXIS)

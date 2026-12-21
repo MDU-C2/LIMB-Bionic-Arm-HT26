@@ -1,3 +1,4 @@
+# Majd, Christian
 """Measure deterministic host processing, recording, physics and UI work."""
 
 from __future__ import annotations
@@ -354,6 +355,9 @@ def main(argv=None):
         help="Run native camera models separately from physics and Tk",
     )
     args = parser.parse_args(argv)
+    from aurora.recording.common import enable_ctrl_break_as_interrupt
+
+    enable_ctrl_break_as_interrupt(stdin_stop=True)
     if not 0 <= args.browser_files <= 10000 or (args.browser_files and not args.ui):
         parser.error("Use --ui and a browser file count from 0 to 10000")
     if not (0 < args.seconds <= 60 and 0 < args.steps <= 10000 and 0 < args.repeats <= 20):
@@ -423,4 +427,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None

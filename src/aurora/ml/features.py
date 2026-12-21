@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Shared preprocessing for the inherited camera movement GRU."""
 
 from __future__ import annotations

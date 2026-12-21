@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Compare recorded movements using the GRU model."""
 
 from __future__ import annotations

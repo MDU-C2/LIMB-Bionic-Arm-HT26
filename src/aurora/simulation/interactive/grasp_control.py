@@ -10,6 +10,7 @@ import pygame
 
 from aurora.simulation.interactive.arm_control import (
     clamp,
+    get_angles_deg,
     set_elbow,
     set_shoulder,
     set_wrist,
@@ -23,10 +24,12 @@ from aurora.simulation.interactive.settings import (
     FINGER_JOINT_TOKENS,
     FINGERTIP_CONTACT_FORCE_N,
     GRASP_CAPTURE_DISTANCE_M,
+    LOWERED_POSE_DEG,
     MAX_GRASP_CURL,
     MIN_GRASP_CURL,
     MIN_GRASP_FINGERTIPS,
     SAFE_REACH_DISTANCE_M,
+    TABLETOP_ENTRY_POSES_DEG,
     TARGET_NORMAL_MASS_KG,
 )
 from aurora.simulation.model.contact_feedback import grasp_is_ready
@@ -36,10 +39,16 @@ from aurora.simulation.model.joint_limits import shared_grip_step
 class GraspMixin:
     """Handle safe approach, finger movement, grasping, and release."""
 
-    def update_grasp(self) -> None:
+    def update_grasp(self, *, scripted=False, grip=None) -> None:
         """Advance cup interaction; consume each queued action once."""
-        interact_requested = self.interact_requested
+        interact_requested = self.interact_requested and not scripted
         self.interact_requested = False
+        close_requested = (
+            grip is True if scripted else self.keys[pygame.K_f] or self.bullet_key_down("f")
+        )
+        open_requested = (
+            grip is False if scripted else self.keys[pygame.K_g] or self.bullet_key_down("g")
+        )
         current_contact_links, self.fingertip_force_n = self.target_contact_feedback()
         self.hand_target_contact = bool(current_contact_links & self.hand_contact_link_indices)
         self.active_fingertips = {
@@ -51,7 +60,9 @@ class GraspMixin:
             self.h_reach_requested = False
             return
 
-        self.h_reach_requested = self.keys[pygame.K_h] or self.bullet_key_down("h")
+        self.h_reach_requested = not scripted and (
+            self.keys[pygame.K_h] or self.bullet_key_down("h")
+        )
         if not self.h_reach_requested:
             self.h_contact_stop = False
         elif (
@@ -75,7 +86,8 @@ class GraspMixin:
             self.notice_until_ms = pygame.time.get_ticks() + 1800
 
         auto_reach_active = self.auto_grasp_pending and self.auto_grasp_phase == "reach"
-        if (self.h_reach_requested and not self.h_contact_stop) or auto_reach_active:
+        reaching = (self.h_reach_requested and not self.h_contact_stop) or auto_reach_active
+        if reaching and not self.advance_reach_entry():
             try:
                 relative_x, relative_y, relative_z = self.target_relative_position
                 horizontal_distance = math.hypot(relative_x, relative_y)
@@ -146,8 +158,8 @@ class GraspMixin:
         else:
             hand_step = FINGER_CURL_PER_SECOND * self.loop_dt_s
             delta_hand = (
-                hand_step if self.keys[pygame.K_f] or self.bullet_key_down("f") else 0
-            ) + (-hand_step if self.keys[pygame.K_g] or self.bullet_key_down("g") else 0)
+                hand_step if close_requested else 0
+            ) + (-hand_step if open_requested else 0)
             if delta_hand:
                 new_value = self.arm.hand.curl + delta_hand
                 self.arm.hand.curl = clamp(
@@ -175,8 +187,8 @@ class GraspMixin:
 
         # F secures a nearby cup. Space starts the assisted reach and grip.
         manual_grasp_requested = (
-            self.keys[pygame.K_f] or self.bullet_key_down("f")
-        ) and self.hand_target_distance <= GRASP_CAPTURE_DISTANCE_M
+            close_requested and self.hand_target_distance <= GRASP_CAPTURE_DISTANCE_M
+        )
         live_grasp_ready = (
             self.args.control == "camera-imu"
             and self.live_feedback_active
@@ -282,7 +294,9 @@ class GraspMixin:
                 self.target_collision_pending = False
                 self.grasp_transform = (target_position_in_hand, target_orientation_in_hand)
                 self.notice_text = (
-                    "Manual F grip secured"
+                    "Grip secured"
+                    if scripted
+                    else "Manual F grip secured"
                     if manual_grasp_requested
                     else f"Grip secured ({len(self.active_fingertips)} fingertip contacts)"
                 )
@@ -313,8 +327,7 @@ class GraspMixin:
 
         elif (
             interact_requested
-            or self.keys[pygame.K_g]
-            or self.bullet_key_down("g")
+            or open_requested
             or (
                 self.args.control == "camera-imu"
                 and self.live_feedback_active
@@ -346,3 +359,25 @@ class GraspMixin:
             self.notice_text = "Target released"
             self.notice_until_ms = pygame.time.get_ticks() + 1800
             print(self.notice_text)
+    def advance_reach_entry(self) -> bool:
+        """Raise the lowered arm outside the table before reaching for the cup."""
+        angles = get_angles_deg(self.arm)
+        if self.reach_entry_index is None:
+            if any(abs(value - LOWERED_POSE_DEG[name]) > 3 for name, value in angles.items()):
+                return False
+            self.reach_entry_index = 0
+        names = ("shoulder_y", "shoulder_z", "elbow_x")
+        targets = dict(zip(names, TABLETOP_ENTRY_POSES_DEG[self.reach_entry_index], strict=True))
+        stepped = {
+            name: step_toward(angles[name], target, name, elapsed_s=self.loop_dt_s)
+            for name, target in targets.items()
+        }
+        set_shoulder(self.arm, y=stepped["shoulder_y"], z=stepped["shoulder_z"])
+        set_elbow(self.arm, x=stepped["elbow_x"])
+        feedback = self.measured_angles_deg if self.dynamic_mode else stepped
+        if all(abs(feedback[name] - targets[name]) < 0.5 for name in names):
+            self.reach_entry_index += 1
+            if self.reach_entry_index == len(TABLETOP_ENTRY_POSES_DEG):
+                self.reach_entry_index = None
+        return True
+

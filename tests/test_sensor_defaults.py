@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check current defaults and connections to earlier sensor firmware."""
 
 from __future__ import annotations

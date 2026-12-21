@@ -19,12 +19,21 @@ preview/physics selection and recorded replay.
 | Show camera panels | P |
 | Show sensor display | I |
 | Advance live setup | K or L (live mode) |
-| Reset and return to neutral tabletop reference | R |
+| Reset the sim arm and cup | R |
 | Quit | Escape |
 
-R pauses and resets the robot while retaining valid same-connection live
-calibration. K/L advance the current live preparation step. **Sensors moved /
-repeat preparation** explicitly invalidates calibration. Escape quits.
+Keyboard mode starts and resets with the arm fully down beside the table.
+In live mode, **R** pauses and returns to the selected simulation zero while
+retaining valid same-connection calibration. K/L advance the current live
+preparation step. **Sensors moved / repeat preparation** invalidates calibration.
+
+In the Live Sensor Monitor choose **Tabletop** or **Arm down** next to
+**Sim arm at zero**. Hold the human arm in the pose you want to use as the
+reference, click **Set live zero**, and hold still while the guide aligns it.
+Press **Start control** when ready. The simulator follows changes from that
+human pose around the selected sim pose. A human hand resting on the table
+can therefore correspond to the sim arm down. Saved recordings and replay
+retain their original reference.
 
 ## Scene and physics
 
@@ -45,9 +54,36 @@ fixed timesteps, gravity, collision and actuator speed/force limits. See
 [dynamics](simulation-dynamics.md). Table dimensions default to 60 x 60 cm;
 other simulation dimensions do not change the participant collection protocol.
 
+## Check live tracking
+
+1. Strap the IMUs in place, keep both shoulders, elbow and wrist in view, and
+   check the sensor streams. In **Simulation** leave **Motor physics** off for
+   the first pass, then press **Run guided tracking check**. The check uses stereo.
+2. Complete live preparation and start control in the sensor window. In the
+   **Live tracking check** window, press **Start check**. Follow the still,
+   elbow, shoulder, and forearm exercises, then the five open–grip–release cycles.
+   Hold the starting pose briefly and return to it before the next exercise.
+3. If you have an independent reading, such as a goniometer, enter its signed
+   angle and press **Mark held angle** while holding that pose. Use the same
+   angle convention as the displayed human channel. The check can run without
+   marks, but only marked holds have a human angle error.
+4. Save the report. **Open tracking reports** opens the local folder under
+   the selected recording output. `tracking.csv` contains the human estimates,
+   bounded robot targets, motor commands, simulated joint readings, and grip
+   commands. `summary.json` includes still-pose variation, independent angle
+   errors, target-at-limit counts and tracking coverage. Closing during a check
+   saves a partial report.
+5. If the preview follows well, repeat with **Motor physics** on. Compare the
+   target-to-simulation errors and time series across equivalent exercises. A
+   large error with a good human estimate can come from the joint limits, motor
+   speed or simulated physics. Grip ranges describe what the controller asked
+   for. Watch the hand to verify that it opens and releases in the scene.
+
+The check measures the live fusion pipeline. DMP playback runs separately.
+
 ## Saved movement playback
 
-**Advanced Tools / DMP / manual joints** provides fitting/export, saved/refitted
+**Tools / DMP / manual joints** provides fitting/export, saved/refitted
 DMP playback, compatible camera pose playback and robot sliders. Saved DMP
 rollouts keep their samples and timestep. An angles-only inherited fit assumes
 one second. Endpoint changes below 0.02 radians retain the demonstration's
@@ -60,13 +96,13 @@ motion at the same phase. This follows the first-order equations in
 [Ijspeert et al. (2013), equation 2.1](https://viterbik12.usc.edu/wp-content/uploads/2017/06/Dynamical-Movement-Primitives_-Learning-Attractor-Models-for-Motor-Behaviors.pdf).
 Motor speed limits can lengthen actual playback beyond the requested duration.
 
-**Advanced Tools / Movement profiles** retains camera profile playback,
+**Tools / Movement profiles** retains camera profile playback,
 comparison and optional recognition. Training results need independent evaluation.
 See [live fusion](live-control.md) for sensor timing and observability limits.
 
 ## DMP experiments before participant data
 
-Open **Advanced Tools → DMP / manual joints**. Use this sequence:
+Open **Tools → DMP / manual joints**. Use this sequence:
 
 1. **Learn and compare DMP** starts with the bundled example folder. Leave start
    and end at zero to use the full example. Choose a new output folder and Run.

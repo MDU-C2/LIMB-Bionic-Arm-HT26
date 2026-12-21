@@ -10,7 +10,7 @@ import pybullet as p
 from aurora.simulation.interactive.settings import (
     FINGER_JOINT_TOKENS,
     LIVE_ALIGNMENT_POSE_DEG,
-    READY_POSE_DEG,
+    LOWERED_POSE_DEG,
     SIMULATION_FREQUENCY_HZ,
 )
 from aurora.simulation.model.controller_params import (
@@ -212,30 +212,27 @@ def set_wrist(arm: AuroraArm, rotation: float, mode: str = "abs") -> None:
     )
 
 
-def set_ready_pose(arm: AuroraArm) -> None:
-    """Move the command model to the simulator's clear starting pose."""
+def set_pose(arm: AuroraArm, pose: dict[str, float]) -> None:
+    """Set all arm joints and open the fingers."""
     set_shoulder(
         arm,
-        x=READY_POSE_DEG["shoulder_x"],
-        y=READY_POSE_DEG["shoulder_y"],
-        z=READY_POSE_DEG["shoulder_z"],
+        x=pose["shoulder_x"],
+        y=pose["shoulder_y"],
+        z=pose["shoulder_z"],
     )
-    set_elbow(arm, x=READY_POSE_DEG["elbow_x"])
-    set_wrist(arm, READY_POSE_DEG["wrist_rotation"])
+    set_elbow(arm, x=pose["elbow_x"])
+    set_wrist(arm, pose["wrist_rotation"])
     arm.hand.curl = 0.0
+
+
+def set_lowered_pose(arm: AuroraArm) -> None:
+    """Place the fully lowered arm to the side of the table."""
+    set_pose(arm, LOWERED_POSE_DEG)
 
 
 def set_live_alignment_pose(arm: AuroraArm) -> None:
     """Show the neutral tabletop pose the operator copies before feedback starts."""
-    set_shoulder(
-        arm,
-        x=LIVE_ALIGNMENT_POSE_DEG["shoulder_x"],
-        y=LIVE_ALIGNMENT_POSE_DEG["shoulder_y"],
-        z=LIVE_ALIGNMENT_POSE_DEG["shoulder_z"],
-    )
-    set_elbow(arm, x=LIVE_ALIGNMENT_POSE_DEG["elbow_x"])
-    set_wrist(arm, LIVE_ALIGNMENT_POSE_DEG["wrist_rotation"])
-    arm.hand.curl = 0.0
+    set_pose(arm, LIVE_ALIGNMENT_POSE_DEG)
 
 
 def get_angles_deg(arm: AuroraArm) -> dict[str, float]:

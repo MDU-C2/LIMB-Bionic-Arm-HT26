@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Shared UTC timestamps for saved samples and metadata."""
 
 from datetime import datetime, timezone

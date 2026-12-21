@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Guide live calibration before enabling arm movement."""
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ class LiveSetup:
         self.capture = self.mount_guide = None
         self._now_ns = 0
         self.pending = False
+        self.keep_grip_calibration = False
         self.still_since = None
         self.previous_angles = None
         self.connection_generation = live.reader.connection_generation
@@ -49,6 +50,7 @@ class LiveSetup:
         self.cancel()
         self.preparation = None
         self.stage, self.pending = ("mount" if self.functional else "align"), False
+        self.keep_grip_calibration = False
         self.message = message
 
     def close(self):
@@ -106,7 +108,7 @@ class LiveSetup:
                 or not snapshot.imu_ready
                 or away
             ):
-                self.message = "Return the hand to marker 1 and show the arm before starting."
+                self.message = "Return to the pose you used for alignment and show the arm."
                 return False
             if self.live.grip_source != "camera" and (
                 snapshot.emg_activation is None or snapshot.emg_activation > 0.2
@@ -119,6 +121,23 @@ class LiveSetup:
             )
             return True
         return False
+
+    def set_zero(self, reference):
+        """Use the next stationary sensor pose as the reference for a sim pose."""
+        if self.pending:
+            self.message = "Finish the current step before setting live zero."
+            return False
+        self.reference = reference
+        if self.stage not in {"mount", "fit"}:
+            self.keep_grip_calibration = (
+                self.stage in {"ready", "running"}
+                and self.latest_snapshot is not None
+                and self.latest_snapshot.calibration_valid
+                and self.live.reader.connection_generation == self.connection_generation
+            )
+            self.stage = "align"
+            self.action()
+        return True
 
     def _prepare_emg(self, cue):
         if hasattr(self.live, "clock"):
@@ -139,7 +158,7 @@ class LiveSetup:
             and self.live.reader.connection_generation == self.connection_generation
         ):
             self.stage, self.pending = "ready", False
-            self.message = "Paused. Calibration retained for this connection and mounting. Return to marker 1, then Start control."
+            self.message = "Paused. Return to your alignment pose, then press Start control."
         else:
             self._restart("Preparation interrupted. Repeat the displayed step before control.")
 
@@ -234,7 +253,7 @@ class LiveSetup:
                 self.previous_angles = dict(angles)
             if not snapshot.camera_ready or not angles or moving or changed:
                 self.still_since = None
-                self.message = "Hold still at marker 1. Show both shoulders, hips, elbow and wrist."
+                self.message = "Hold still in your chosen pose. Show both shoulders, hips, elbow and wrist."
                 return
             if self.still_since is None:
                 self.still_since = now
@@ -248,11 +267,14 @@ class LiveSetup:
             packet = self.live.reader.latest()
             if packet.get("imu_calibrated"):
                 self.stage, self.pending = (
-                    ("ready" if self.live.grip_source == "camera" else "rest"),
+                    (
+                        "ready" if self.keep_grip_calibration or self.live.grip_source == "camera"
+                        else "rest"
+                    ),
                     False,
                 )
                 self.message = (
-                    "Arm aligned. Return to marker 1, then press 4. Start control."
+                    "Arm aligned. Return to your alignment pose, then press 4. Start control."
                     if self.stage == "ready"
                     else "Arm aligned. Relax the muscle, then press 2. Calibrate relaxed EMG."
                 )
@@ -270,7 +292,7 @@ class LiveSetup:
             elif self.stage == "grip":
                 if state["phase"] == "ready":
                     self.stage, self.pending = "ready", False
-                    self.message = "Grip calibrated. Return the open hand to marker 1, then press 4. Start control."
+                    self.message = "Grip calibrated. Return to your alignment pose with an open hand, then press 4. Start control."
 
     def _update_mounting(self, snapshot, now):
         self._now_ns = round(now * 1e9)

@@ -12,13 +12,14 @@ from aurora.sensors.fusion import anatomical_reference_angles, interactive_contr
 from aurora.simulation.interactive.arm_control import (
     get_angles_deg,
     set_elbow,
-    set_live_alignment_pose,
-    set_ready_pose,
+    set_lowered_pose,
+    set_pose,
     set_shoulder,
     set_wrist,
     step_toward,
     sync_to_pybullet,
 )
+from aurora.simulation.interactive.demo import DemoSequence
 from aurora.simulation.interactive.settings import (
     CAMERA_MODES,
     FINGER_JOINT_TOKENS,
@@ -85,11 +86,14 @@ class InputMixin:
 
     def process_events(self) -> None:
         """Handle keyboard actions and live alignment/calibration."""
-        reset_requested = getattr(self, "live_reset_requested", False)
+        zero_requested = self.live_zero_requested
+        self.live_zero_requested = False
+        reset_requested = zero_requested or getattr(self, "live_reset_requested", False)
         self.live_reset_requested = False
         self.camera_changed = False
         calibrate_requested = False
         start_live_requested = False
+        manual_requested = False
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.running = False
@@ -107,6 +111,8 @@ class InputMixin:
 
                 if event.key == pygame.K_r:
                     reset_requested = True
+                if event.key == pygame.K_b:
+                    manual_requested = True
 
                 if event.key == pygame.K_k and self.live_sensor_input is not None:
                     calibrate_requested = True
@@ -161,6 +167,8 @@ class InputMixin:
             self.interact_requested = True
         if self.bullet_key_triggered("r"):
             reset_requested = True
+        if self.bullet_key_triggered("b"):
+            manual_requested = True
         if self.bullet_key_triggered("k") and self.live_sensor_input is not None:
             calibrate_requested = True
         if self.bullet_key_triggered("l") and self.live_sensor_input is not None:
@@ -201,10 +209,16 @@ class InputMixin:
         if self.keys[pygame.K_ESCAPE]:
             self.running = False
 
+        if manual_requested and self.demo is not None:
+            self.demo = None
+            self.interact_requested = False
         if reset_requested:
+            if getattr(self.args, "demo", None):
+                self.demo = DemoSequence(self.args.demo)
             self.interact_requested = False
             self.auto_grasp_pending = False
             self.auto_grasp_phase = "reach"
+            self.reach_entry_index = None
             self.h_contact_stop = False
             self.grasp_transform = None
             self.latched_fingertip_force_n = {finger: 0.0 for finger in FINGER_JOINT_TOKENS}
@@ -236,15 +250,15 @@ class InputMixin:
                 self.live_feedback_active = False
                 if getattr(self.args, "replay", None):
                     self.pause_live_control()
-                set_live_alignment_pose(self.arm)
-                if getattr(self, "live_setup", None) is not None:
+                set_pose(self.arm, self.live_zero_pose)
+                if getattr(self, "live_setup", None) is not None and not zero_requested:
                     self.live_setup.pause()
                 elif self.args.transport == "serial":
                     self.setup_text.set(
                         "USB control paused. Match the tabletop pose, then align and start."
                     )
             else:
-                set_ready_pose(self.arm)
+                set_lowered_pose(self.arm)
             self.manual_motion.reset()
             if p.isConnected():
                 sync_to_pybullet(
@@ -252,9 +266,9 @@ class InputMixin:
                 )
                 p.performCollisionDetection()
             self.notice_text = (
-                "Paused at tabletop pose - follow Live control setup in the sensor window"
+                "Paused at the selected live zero pose - follow the sensor window"
                 if self.live_sensor_input is not None
-                else "Arm and target reset"
+                else "Arm lowered and cup reset"
             )
             self.notice_until_ms = pygame.time.get_ticks() + 2200
 

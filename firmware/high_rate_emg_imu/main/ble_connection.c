@@ -1,4 +1,4 @@
-/* Christian och Majd */
+/* Majd */
 #include "ble_connection.h"
 
 #include "esp_log.h"

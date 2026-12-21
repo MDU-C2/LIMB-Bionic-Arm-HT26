@@ -1,3 +1,4 @@
+# Majd, Christian
 """Hardware-free signal learning and recording-setup rehearsal."""
 
 from __future__ import annotations

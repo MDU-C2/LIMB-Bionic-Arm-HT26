@@ -1,4 +1,4 @@
-/* Christian och Majd */
+/* Majd */
 #pragma once
 
 #include <stdint.h>

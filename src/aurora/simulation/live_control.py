@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Start live control using the interactive simulator."""
 
 from __future__ import annotations

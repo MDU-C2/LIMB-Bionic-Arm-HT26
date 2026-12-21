@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Reviewed intervals beside a raw recording. Cue files stay unchanged."""
 
 from __future__ import annotations

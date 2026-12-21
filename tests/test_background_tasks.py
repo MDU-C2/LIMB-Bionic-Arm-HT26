@@ -1,3 +1,4 @@
+# Majd
 """Slow jobs, cancellation and result delivery without a native window."""
 
 from __future__ import annotations

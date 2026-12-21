@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Load saved signals and their clocks for inspection before processing."""
 
 from __future__ import annotations

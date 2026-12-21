@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check that the app can load and run the saved movement model."""
 
 from __future__ import annotations

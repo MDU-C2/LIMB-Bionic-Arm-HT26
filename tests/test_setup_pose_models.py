@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check pose model installation without downloads or connected hardware."""
 
 from __future__ import annotations

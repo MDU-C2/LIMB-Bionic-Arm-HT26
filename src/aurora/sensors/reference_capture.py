@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Collect a bounded functional reference on the existing sensor connection."""
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Prepare reproducible DMP experiments from examples or recorded cup trials."""
 
 from __future__ import annotations
@@ -166,7 +166,7 @@ def _load_cup(directory, start, end, sample_hz):
                 )
             signal_values = np.asarray(signals, dtype=float)
             if not np.isfinite(signal_values).all() or not np.all(
-                (0 <= signal_values) & (signal_values <= 1)
+                (signal_values >= 0) & (signal_values <= 1)
             ):
                 raise ValueError(f"Invalid normalized EMG/grip values at {stamp:.3f}s")
             angle_rows.append(values)

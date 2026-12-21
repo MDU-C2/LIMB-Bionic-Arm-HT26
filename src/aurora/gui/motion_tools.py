@@ -192,7 +192,7 @@ class MotionToolsMixin:
         if not self.movement_ai_ready:
             messagebox.showerror(
                 "Motion AI unavailable",
-                "Run Setup, then Refresh status under Help & status.",
+                "Run Setup, then Refresh status under Instructions.",
             )
             return
         try:

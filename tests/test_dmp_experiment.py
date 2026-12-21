@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Exercise the future recording workflow without hardware or participant data."""
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ class DmpExperimentTests(unittest.TestCase):
             self.assertAlmostEqual(data["source_time_s"][-1], 3.6)
             self.assertEqual(data["q_demo_rad"].shape, (161, 4))
             self.assertEqual(data["trajectory_demo"].shape, (161, 6))
-            self.assertTrue(np.all((0 <= data["trajectory_demo"][:, 4:]) & (data["trajectory_demo"][:, 4:] <= 1)))
+            self.assertTrue(np.all((data["trajectory_demo"][:, 4:] >= 0) & (data["trajectory_demo"][:, 4:] <= 1)))
             expected = actuator_angles(data["q_fit_rad"], report["coordinate_frame"])
             error = np.rad2deg(data["q_fit_rad"] - data["q_demo_rad"])
         actual, dt = load_dmp_trajectory(output)
@@ -75,7 +75,7 @@ class DmpExperimentTests(unittest.TestCase):
         with np.load(output / "dmp_rollout_clean.npz") as data:
             self.assertEqual(data["emg_activation"].shape, (161,))
             self.assertEqual(data["grip_target"].shape, (161,))
-            self.assertTrue(np.all((0 <= data["grip_target"]) & (data["grip_target"] <= 1)))
+            self.assertTrue(np.all((data["grip_target"] >= 0) & (data["grip_target"] <= 1)))
         self.assertIn("rmse_percentage_points", report["metrics"]["emg_activation"])
         for path, original in originals.items():
             self.assertEqual(path.read_bytes(), original)

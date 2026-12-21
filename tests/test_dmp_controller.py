@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Tests for the complete synthetic Human Mimic controller pipeline."""
 
 from __future__ import annotations

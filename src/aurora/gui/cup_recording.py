@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Simple controls for repeated cup transfers."""
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ class CupRecordingMixin:
     def _build_cup_recording(self, tab) -> None:
         card = self._card(
             tab,
-            2,
+            3,
             "Cup transfers",
             "Subject sits upright, open hand at 1 and cup at 2. "
             "Keep shoulders, arm, hand and cup path in view. Hips may be behind the table.",
@@ -90,11 +90,14 @@ class CupRecordingMixin:
             width=14,
         )
         self.cup_condition_field.grid(row=1, column=3, sticky="ew", pady=(4, 12))
-        ttk.Label(
+        media = ttk.Checkbutton(
             fields,
-            text="Stereo depth is used for subject calibration and cup trials.",
-            style="CardText.TLabel",
-        ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(0, 8))
+            text="Also save RGB video and raw depth maps",
+            variable=self.cup_save_camera_media,
+            style="Card.TCheckbutton",
+        )
+        media.grid(row=2, column=0, columnspan=4, sticky="w", pady=(0, 8))
+        self.workflow.bind_context(media)
         prepare = ttk.Frame(card, style="Card.TFrame")
         prepare.grid(row=3, column=0, sticky="w")
         self.cup_connect_button = ttk.Button(
@@ -245,6 +248,8 @@ class CupRecordingMixin:
         preview_y = max(0, min(self.window.winfo_rooty(), self.window.winfo_screenheight() - 420))
         command.extend(("--preview-position", str(preview_x), str(preview_y)))
         command.append("--depth")
+        if self.cup_save_camera_media.get():
+            command.append("--save-camera-media")
         self.cup_state.status["ready"] = self.cup_state.status["recording"] = False
         self.cup_state.status["streams_ready"] = False
         self.cup_state.status["can_start"] = False

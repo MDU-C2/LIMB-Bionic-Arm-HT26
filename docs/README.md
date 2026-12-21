@@ -5,6 +5,7 @@ illustrated calibration, recording/control and review/process/export.
 See [architecture](architecture.md) for maintained code boundaries.
 
 - [Setup](../scripts/README.md): install and start the app.
+- [Physical LIMB arm](orin.md): offline Orin kit, local CAN, ESP32 flashing and bench checks.
 - [Troubleshooting](troubleshooting-guide.md): connection, calibration and live simulation problems.
 - [Recording](recording-guide.md): saved formats, reference provenance and completeness.
 - [Signal inspection](signal-inspection.md): plot raw recordings before processing.
@@ -12,6 +13,8 @@ See [architecture](architecture.md) for maintained code boundaries.
 - [Fusion comparison](fusion-comparison.md): offline filter checks with a known reference.
 - [Cup transfer protocol](cup-transfer-protocol.md): printable subject instructions.
 - [Live control](live-control.md): fusion, validity and recorded replay.
+- [Camera arm twin](arm-twin.md) compares physical and simulated arm motion.
+- [Camera mug pickup](mug-pickup.md): fixed pickup spot, simulator demo and calibrated playback.
 - [Simulation](simulation-guide.md): arm controls and live input.
 - [Sensors](sensor-data.md): wiring, sample formats and calibration.
 - [Bluetooth timing](bluetooth-sync.md): align sensor data with camera frames.

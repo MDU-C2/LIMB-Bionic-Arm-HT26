@@ -75,6 +75,8 @@ class HudMixin:
         self.screen.fill((15, 21, 31))
         self.draw_text("AURORA Arm Controller", (16, 10), (245, 248, 252), self.font_title)
         control_label = "LIVE CAMERA + IMU" if self.args.control == "camera-imu" else "KEYBOARD"
+        if self.demo is not None:
+            control_label = f"DEMO: {self.demo.status} | B manual | R replay"
         self.draw_text(
             f"{self.args.mode.title()} mode | {control_label}",
             (17, 39),

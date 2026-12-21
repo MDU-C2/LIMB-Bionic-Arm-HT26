@@ -1,3 +1,4 @@
+# Majd, Christian
 """Named specialist actions and their typed desktop settings."""
 
 from __future__ import annotations
@@ -7,6 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aurora.paths import RESOURCE_DIRECTORY
+from aurora.robot.can_protocol import AXES, MOTOR_AXES
+from aurora.sensors.camera.oak_camera import TWIN_MODES
+from aurora.simulation.dmp.table_settings import DIMENSIONS
 
 
 @dataclass(frozen=True)
@@ -19,6 +23,7 @@ class Setting:
     choices: tuple = ()
     minimum: float | None = None
     maximum: float | None = None
+    replace_existing: bool = False
 
 
 @dataclass(frozen=True)
@@ -33,9 +38,19 @@ class Tool:
     script: bool = False
 
 
+V11_TABLE = tuple(
+    Setting(key, dim.label, "--" + key, dim.default, "float", minimum=dim.minimum, maximum=dim.maximum)
+    for key, dim in DIMENSIONS.items()
+)
+TWIN_MODE = Setting("depth_mode", "OAK-D depth mode", "--depth-mode", "balanced", "choice", TWIN_MODES)
 DEMO = str(RESOURCE_DIRECTORY / "examples/simulation/demo")
 SOURCE = Setting("source", "Recording or trial", "--file", kind="recording")
 OUTPUT = Setting("output", "New output folder", "--output", kind="new_directory")
+LIVE_ROBOT_TOOLS = frozenset({"motor_test", "robot_demo", "mug_pickup", "arm_twin"})
+ORIN_HOST_TOOLS = {
+    "elbow_can", "robot_can_status", "robot_can_feedback", "robot_can_restart",
+    "robot_can_start", "robot_orin_install",
+}
 SECONDS = Setting("seconds", "Capture time (seconds)", "--seconds", 8, "float", minimum=0.1)
 MODE = Setting(
     "mode",
@@ -90,7 +105,7 @@ TOOLS = {
             ),
         ),
         ("bleak",),
-        "File-free diagnostic windows for earlier firmware, including piezo. Headerless layouts require known firmware. Use Connect & inspect for the current board.",
+        "File-free diagnostic windows for earlier firmware, including piezo. Headerless layouts require known firmware. Use Sensors for the current board.",
         prefix=("--preview",),
         hardware=True,
     ),
@@ -233,6 +248,17 @@ TOOLS = {
         ),
         ("numpy", "scipy", "pybullet"),
         "Robot trajectory preview with position/speed limits. The inherited angles-only fit uses a one-second movement. This is separate from motor physics.",
+    ),
+    "v11_play": Tool(
+        "Run V11 DMP cup transfer",
+        "aurora.simulation.dmp.v11",
+        (
+            Setting("live", "Live PyBullet window", "--live", True, "bool"),
+            Setting("direct", "Direct demonstration without cup goals", "--direct", False, "bool"),
+            *V11_TABLE,
+        ),
+        ("numpy", "scipy", "pybullet"),
+        "V11 simulation only. Space pauses, R restarts and Q exits. Disable live for a single validation run.",
     ),
     "mimic_sim": Tool(
         "Run synthetic Human Mimic",
@@ -453,6 +479,199 @@ TOOLS = {
         ("numpy", "scipy", "matplotlib"),
         "Needs the CSV's matching JSON describing an independent reference, common clock and calibrated planar frame.",
     ),
+    "preprocess_trial": Tool(
+        "Preprocess saved trial",
+        "aurora.preprocessing.main",
+        (Setting("source", "Trial folder or trial.json", "--trial", kind="recording"), OUTPUT),
+        ("matplotlib",),
+        "Save offline EMG, IMU and camera analysis from the selected trial.",
+    ),
+    "offline_fusion": Tool(
+        "Fuse preprocessed trial",
+        "aurora.preprocessing.fusion.run",
+        (
+            Setting("source", "Preprocessed trial folder", "--trial", kind="directory"),
+            Setting("analysis", "Analysis", "--analysis", "arm", "choice", ("arm", "filters", "grip")),
+            Setting("model", "Grip model (optional .pt)", "--model", kind="file_optional"),
+            OUTPUT,
+        ),
+        ("numpy", "scipy"),
+        "Arm exports motion for DMP playback. Filters exports fused_state.csv for V11. "
+        "Grip combines EMG and hand features. Phase predictions require a trained model and PyTorch. "
+        "All analyses run offline.",
+    ),
+    "benchmark_twin": Tool(
+        "Compare OAK-D modes",
+        "aurora.robot.twin_benchmark",
+        requirements=("cv2", "numpy", "depthai", "onnxruntime"),
+        description="Close other camera previews. Keep the arm and camera still for about two minutes. "
+                    "Results appear in Activity. Motor power is unnecessary.",
+        hardware=True,
+    ),
+    "record_twin": Tool(
+        "Record OAK-D RGB + depth",
+        "aurora.robot.oak_twin",
+        (OUTPUT, TWIN_MODE),
+        ("cv2", "numpy", "depthai"),
+        "Choose a new recording folder. Keep the saved video, depth maps and metadata together.",
+        hardware=True,
+    ),
+    "arm_twin": Tool(
+        "Camera arm twin",
+        "aurora.robot.arm_twin",
+        (
+            Setting("video", "Robot video or OAK-D video.mp4", "--video", kind="file_optional"),
+            TWIN_MODE,
+            Setting("tracking_source", "Tracking source", "--tracking-source", "robot", "choice", ("robot", "recording")),
+            Setting("log", "Save comparison CSV (optional)", "--log", kind="save_csv_optional"),
+            Setting("no_camera", "Preview without camera", "--no-camera", False, "bool"),
+            Setting("live", "Connect to the physical arm for playback", "--live", False, "bool"),
+            Setting("axis_map", "Joint calibration file (JSON)", "--axis-map", kind="file_optional"),
+            Setting("plan", "Taught mug plan (optional)", "--plan", kind="file_optional"),
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--channel", "can0"),
+        ),
+        ("cv2", "numpy", "mediapipe", "pybullet"),
+        "Browse for a video to replay with the simulator. Saved OAK-D video.mp4 loads depth automatically. Leave blank for live tracking. "
+        "Physical moves require a calibrated axis map and explicit confirmation.",
+        hardware=True,
+    ),
+    "mug_pickup": Tool(
+        "Camera mug pickup",
+        "aurora.robot.mug_pickup",
+        (
+            Setting("camera", "Camera", "--camera", "oak", "choice", ("oak", "webcam")),
+            Setting("device_index", "Webcam index", "--device-index", 0, "int", minimum=0),
+            Setting("video", "Recorded video (optional)", "--video", kind="file_optional"),
+            *V11_TABLE,
+            Setting("live", "Run on the physical robot", "--live", False, "bool"),
+            Setting("plan", "Calibrated pickup plan (required for live)", "--plan", kind="file_optional"),
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--channel", "can0"),
+        ),
+        ("cv2", "numpy", "onnxruntime"),
+        "Click the mug for fixed V11 playback, or press C to map the table and marker 3 for simulation. Physical mode requires a "
+        "calibrated plan, the arm at the taught reference and a clear area. After manual homing, "
+        "close Motor controls without enabling motion and use the same host and CAN interface.",
+        hardware=True,
+    ),
+    "robot_demo": Tool(
+        "Thumbs-up demo",
+        "aurora.robot.robot_demo",
+        (
+            Setting("live", "Live CAN on Orin", "--live", False, "bool"),
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--channel", "can0"),
+        ),
+        (),
+        "Preview Christian’s sequence, or use live CAN with compatible firmware.",
+        hardware=True,
+    ),
+    "motor_test": Tool(
+        "Manual motor test",
+        "aurora.robot.motor_test",
+        (
+            Setting("live", "Live CAN on Orin", "--live", False, "bool"),
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--channel", "can0"),
+            Setting(
+                "verified",
+                "Verified bench axes",
+                "--verified",
+                (),
+                "multi_optional",
+                tuple(MOTOR_AXES),
+            ),
+            Setting(
+                "feedback",
+                "Firmware feedback",
+                "--feedback",
+                "estimated",
+                "choice",
+                ("estimated", "measured"),
+            ),
+        ),
+        (),
+        "Enable the connected, verified axes. Use the jog buttons for individual steps or select axes to send entered targets together.",
+        hardware=True,
+    ),
+    "elbow_can": Tool(
+        "Check elbow CAN round trip",
+        "aurora.robot.orin_connection",
+        (
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--interface", "can0"),
+            Setting("count", "Probe count", "--count", 10, "int", minimum=1, maximum=100),
+        ),
+        (),
+        "Run after configuring Orin CAN and flashing elbow_can_test over USB. Echo probes do not request motor movement.",
+        prefix=("elbow",),
+        hardware=True,
+    ),
+    "robot_can_status": Tool(
+        "Check CAN interface",
+        "aurora.robot.orin_connection",
+        (
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--interface", "can0"),
+        ),
+        (),
+        "Read SocketCAN status and error counters without sending CAN frames.",
+        prefix=("status",),
+    ),
+    "robot_can_restart": Tool(
+        "Restart CAN",
+        "aurora.robot.orin_connection",
+        (
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--interface", "can0"),
+        ),
+        (),
+        "Reload CAN on Orin. Disconnect motor power first. The motor panel reconnects after setup and Serial monitor stays open.",
+        prefix=("restart",),
+        hardware=True,
+    ),
+    "robot_can_feedback": Tool(
+        "Check CAN feedback",
+        "aurora.robot.orin_connection",
+        (
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--interface", "can0"),
+            Setting("axes", "Axes", "--axes", (), "multi_optional", tuple(AXES)),
+        ),
+        (),
+        "Listen for shoulder and elbow angle reports for three seconds. The check sends no commands.",
+        prefix=("feedback",),
+    ),
+    "robot_can_start": Tool(
+        "Start CAN",
+        "aurora.robot.orin_connection",
+        (
+            Setting("host", "Orin SSH host", "--host", kind="text_optional"),
+            Setting("channel", "CAN interface", "--interface", "can0"),
+        ),
+        (),
+        "Load the CAN drivers and configure the Jetson AGX Orin Developer Kit CAN0 pins at 1 Mbit/s.",
+        prefix=("start",),
+        hardware=True,
+    ),
+    "robot_orin_install": Tool(
+        "Install offline kit on Orin",
+        "aurora.robot.orin_connection",
+        (Setting("host", "Orin SSH host", "--host", kind="text_optional"),),
+        (),
+        "Copy and verify the current offline kit over SSH in the Orin account's home directory.",
+        prefix=("install",),
+        hardware=True,
+    ),
+    "orin_bundle": Tool(
+        "Export offline Orin kit",
+        "aurora.robot.orin_bundle",
+        (Setting("output", "Orin ZIP", "--output", kind="save_zip", replace_existing=True),),
+        (),
+        "Save the offline kit as a ZIP. Exporting to the same path replaces the previous ZIP.",
+        prefix=("--replace",),
+    ),
     "dynamics": Tool(
         "Inspect robot dynamics",
         "aurora.simulation.model.dynamics",
@@ -608,18 +827,48 @@ TOOLS = {
 def arguments_for(key: str, values: dict) -> list[str]:
     """Validate a desktop form and build arguments without shell parsing."""
     tool = TOOLS[key]
+    physical = key in ORIN_HOST_TOOLS or (
+        key in LIVE_ROBOT_TOOLS and values.get("live")
+    )
+    if physical and not str(values.get("host", "")).strip():
+        raise ValueError("Enter the Orin SSH host from Robot before starting a physical CAN check.")
+    if key == "offline_fusion" and values.get("model") and values.get("analysis") != "grip":
+        raise ValueError("Select grip analysis to use a grip model.")
+    if key == "motor_test" and values.get("live") and not values.get("verified"):
+        raise ValueError("Select at least one verified bench axis before enabling motion.")
+    if key == "mug_pickup" and physical and (not values.get("plan") or values.get("video")):
+        raise ValueError("Choose a calibrated pickup plan and a live camera for the physical robot.")
+    if key == "arm_twin":
+        if values.get("video") and (
+            physical or values.get("no_camera") or values.get("log") or values.get("tracking_source", "robot") != "robot"
+        ):
+            raise ValueError("For video replay choose robot and leave camera-free preview, CSV and physical control off.")
+        if physical and (not values.get("axis_map") or values.get("no_camera")):
+            raise ValueError("Choose an axis map and enable the camera for physical control.")
+        if physical and values.get("tracking_source", "robot") != "robot":
+            raise ValueError("Choose robot RGB tracking for physical control.")
+        if values.get("plan") and not physical:
+            raise ValueError("The taught mug plan is used only in physical mode.")
     result = list(tool.prefix)
+    if key == "motor_test" and values.get("manual_zero"):
+        if not values.get("live") or values.get("feedback", "estimated") != "estimated":
+            raise ValueError("Manual zero requires estimated live feedback.")
+        result.append("--manual-zero")
     for setting in tool.settings:
         value = values.get(setting.key, setting.default)
         if setting.kind == "bool":
             if value:
                 result.append(setting.flag)
             continue
-        if setting.kind == "multi":
-            value = list(value)
-            if not value or not set(value) <= set(setting.choices):
+        if setting.kind in {"multi", "multi_optional"}:
+            choices = [value] if isinstance(value, str) and value else list(value)
+            if not choices and setting.kind == "multi_optional":
+                continue
+            if not choices or not set(choices) <= set(setting.choices):
                 raise ValueError(f"Choose at least one {setting.label.lower()} option.")
-            result.extend((setting.flag, *value))
+            result.extend((setting.flag, *choices))
+            continue
+        if setting in V11_TABLE and (physical or str(value).strip() == str(setting.default)):
             continue
         value = str(value).strip()
         if not value and setting.kind.endswith("_optional"):
@@ -647,7 +896,10 @@ def arguments_for(key: str, values: dict) -> list[str]:
             "new_directory",
             "output_directory",
         } or setting.kind.startswith("save_"):
-            path = Path(value).expanduser().resolve()
+            path = Path(value).expanduser()
+            path = path.absolute() if setting.replace_existing else path.resolve()
+            if setting.replace_existing and (path.suffix.lower() != ".zip" or path.is_dir()):
+                raise ValueError(f"{setting.label}: choose a .zip file.")
             if setting.kind in {"file", "file_optional"} and not path.is_file():
                 raise ValueError(f"{setting.label}: choose an existing file.")
             if setting.kind == "directory" and not path.is_dir():
@@ -656,7 +908,7 @@ def arguments_for(key: str, values: dict) -> list[str]:
                 raise ValueError(f"{setting.label}: choose an existing recording.")
             if (
                 setting.kind == "new_directory" or setting.kind.startswith("save_")
-            ) and path.exists():
+            ) and path.exists() and not setting.replace_existing:
                 raise ValueError(f"{setting.label} already exists. Choose a new output.")
             value = str(path)
         if setting.key == "mode":

@@ -1,3 +1,4 @@
+# Majd, Christian
 """Lossless recording bundles and fitted DMP exports, separate from source data."""
 
 from __future__ import annotations

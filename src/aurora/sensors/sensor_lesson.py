@@ -1,3 +1,4 @@
+# Majd, Christian
 """Deterministic teaching signals passed through the normal sensor processing core."""
 
 from __future__ import annotations

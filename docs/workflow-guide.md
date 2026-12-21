@@ -1,14 +1,14 @@
 # AURORA workflow
 
 Run **Setup** once, then **Start**. Start uses the prepared environment offline.
-It does not install packages. **Help & status → Refresh status** checks optional
+It does not install packages. **Instructions → Refresh status** checks optional
 capabilities in the background. A missing camera, Bluetooth device or training
 package leaves the other tools available. See [setup](../scripts/README.md).
 
 ## Connect and inspect
 
 To learn before connecting hardware, choose **Learn signals and mounting (no
-hardware)** on this page, or under **Advanced Tools → Diagnostics**. The learning
+hardware)** on this page, or under **Tools → Diagnostics**. The learning
 window shows an animated arm, both sensor coordinate frames, acceleration in g,
 angular velocity in degrees/s, raw 12-bit EMG and its causal RMS/activation.
 Known model angles, human estimates, relative changes and robot commands have
@@ -55,9 +55,9 @@ These files are teaching diagnostics, not cup-trial manifests or EMG training
 labels. They cannot establish electrode quality, radio performance or anatomical
 accuracy. Participant collection still follows the real connection flow below.
 
-1. Open **Connect & inspect**. Enter the subject ID, select the human arm and
+1. Open **Sensors**. Enter the subject ID, select the human arm and
    device, and choose the recording output folder. These inputs are shared with
-   Record, Control and the applicable Advanced Tools forms.
+   Record, Simulation and the applicable Tools forms.
 2. Use **Connect / inspect BLE**, USB monitoring or **Open camera monitor**
    to inspect signals. Monitors do not create trial recordings. Check that the
    upper-arm IMU is `0x6B` and the forearm IMU is `0x6A`.
@@ -148,7 +148,7 @@ left. The illustrated sequence is **1 → 2 → 3 → 4**.
    retains a started attempt and links the repeat. Cancelling before GO creates
    no trial files and does not consume an identity.
 5. Observe the rest/reset countdown. Keep each requested pace in separate trials.
-   The initial collection plan is three per pace, at least 20 seconds rest, with
+   The protocol gives at least 10 seconds of rest between trials, with
    rotated pace order between participants. Record deviations from that plan.
 6. **Review current trial** opens the saved manifest automatically. Collection
    can continue in the same session. **Finish subject** releases the devices and
@@ -167,7 +167,7 @@ reported gaps, overruns and incompleteness. See [saved files](recording-guide.md
 
 ## Control
 
-Open **Control** and choose **Direct pose preview** or **Motor physics**. Preview
+Open **Simulation** and choose **Direct pose preview** or **Motor physics**. Preview
 follows mapped robot targets; physics adds gravity, collision, force and actuator
 speed limits. Intentional motor limits can slow motion even when processing is
 responsive. **Start with keyboard** needs no sensors; [keyboard controls and
@@ -200,7 +200,7 @@ movement profiles publish their completed output to the same browser. Use
 **Review current trial** to return to the raw cup trial after inspecting a derived
 result. **Browse last outputs in Review** opens the most recent derived output.
 
-| Review & export action | Result |
+| Review action | Result |
 | --- | --- |
 | Trial / calibration summary | Completeness, reference, cue and stream/frame counts |
 | Plot / export image | Selected signals, optional EMG spectrum, optional PNG |
@@ -221,9 +221,9 @@ raw trials stay under `SUBJECT/T…`, references under `SUBJECT/references/` and
 movement captures under `movement/`. New training runs stay under
 `outputs/training` with provenance. Bundled models and inherited data stay unchanged.
 
-## Advanced Tools and recovery
+## Tools and recovery
 
-**Advanced Tools** contains Movement profiles, EMG models, DMP / manual joints,
+**Tools** contains Movement profiles, EMG models, DMP / manual joints,
 Raw capture, Diagnostics and Firmware. These use named forms, file choosers and
 typed settings. Training and specialist checks are optional. Review participant
 evaluation before explicit model selection; calibrated EMG amplitude remains

@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Train one neural EMG candidate in its own process."""
 
 from __future__ import annotations

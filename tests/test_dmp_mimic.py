@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Shared contracts for phase-driven human mimic control."""
 
 from __future__ import annotations

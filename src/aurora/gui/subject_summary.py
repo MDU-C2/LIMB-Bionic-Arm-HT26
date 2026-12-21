@@ -1,3 +1,4 @@
+# Majd, Christian
 """Show the recording-quality report for one subject session."""
 
 from __future__ import annotations

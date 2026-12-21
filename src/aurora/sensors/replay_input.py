@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Replay recorded BLE packets and camera observations without hardware."""
 
 from __future__ import annotations

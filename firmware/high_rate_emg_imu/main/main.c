@@ -191,7 +191,7 @@ void app_main(void)
                     ble_send_emg_block(&block);
                 }
             } else if (result != ESP_OK && result != ESP_ERR_TIMEOUT) {
-                /* ADC pool overflow means an unknown number of conversions were
+                /* ADC or output buffer overflow means an unknown number of conversions were
                  * lost. V1 has no ADC loss counter: stop this stream instead of
                  * continuing its synthetic sample clock across that loss. */
                 ESP_LOGE(TAG, "EMG capture stopped: %s. Restart the board before recording.",

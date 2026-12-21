@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Known planar trajectories check filter math, not hardware accuracy."""
 
 from __future__ import annotations

@@ -34,13 +34,16 @@ class SerialDashboardMixin:
             self.fusion_port_box.configure(values=ports)
         if hasattr(self, "port_box"):
             self.port_box.configure(values=ports)
+        monitor = getattr(self, "robot_monitor_window", None)
+        if monitor is not None:
+            monitor.port_box.configure(values=ports)
         selected_recording_port = self.recording_serial_port.get().strip()
         if selected_recording_port not in ports:
             self.recording_serial_port.set(ports[0] if ports else "")
         if hasattr(self, "serial_port"):
             selected_firmware_port = self.serial_port.get().strip()
-            if selected_firmware_port not in ports:
-                self.serial_port.set(ports[0] if ports else "")
+            if not selected_firmware_port and ports:
+                self.serial_port.set(ports[0])
         self._known_serial_ports = tuple(ports)
 
     def _poll_serial_ports(self) -> None:
@@ -90,6 +93,10 @@ class SerialDashboardMixin:
             port = self.recording_serial_port.get().strip()
         if not port:
             self._set_serial_connection("No serial port detected")
+            return
+        if any(process.usb_port.casefold() == port.casefold()
+               for process in self._active_processes("serial-monitor")):
+            self._set_serial_connection(f"{port} is already open in the ESP32 serial monitor")
             return
         try:
             baud = int(self.recording_serial_baud.get().strip() or "115200")

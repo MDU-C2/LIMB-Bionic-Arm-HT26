@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Build LIMB-style labeled windows from decoded BLE notifications."""
 
 from __future__ import annotations

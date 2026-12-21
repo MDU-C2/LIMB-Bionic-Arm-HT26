@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Track a hand in the area around the selected arm's wrist."""
 
 from __future__ import annotations

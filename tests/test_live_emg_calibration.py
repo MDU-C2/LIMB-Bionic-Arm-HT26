@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Signal-level checks of calibrated grip, noise rejection and invalid inputs."""
 
 from __future__ import annotations

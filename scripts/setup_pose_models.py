@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Install and check the MediaPipe pose models used by the app."""
 
 from __future__ import annotations

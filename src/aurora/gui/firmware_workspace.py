@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Run a firmware command from a no-space mirror of an ESP-IDF project."""
 
 from __future__ import annotations
@@ -28,7 +28,15 @@ def source_files(project: Path) -> list[Path]:
         source_dir = project / folder
         if source_dir.is_dir():
             files.extend(path for path in source_dir.rglob("*") if path.is_file())
-    return sorted(files, key=lambda path: path.relative_to(project).as_posix())
+    components = project.parent / "components"
+    cmake = project / "CMakeLists.txt"
+    if (
+        components.is_dir()
+        and cmake.is_file()
+        and '"../components"' in cmake.read_text(encoding="utf-8")
+    ):
+        files.extend(path for path in components.rglob("*") if path.is_file())
+    return sorted(files)
 
 
 def staged_project(project: Path) -> Path:
@@ -38,9 +46,11 @@ def staged_project(project: Path) -> Path:
     if not files:
         raise RuntimeError(f"No firmware source files found in {project}")
 
+    mirror_root = project if all(path.is_relative_to(project) for path in files) else project.parent
     digest = hashlib.sha256()
+    digest.update(project.relative_to(mirror_root).as_posix().encode("utf-8"))
     for source in files:
-        relative = source.relative_to(project)
+        relative = source.relative_to(mirror_root)
         digest.update(relative.as_posix().encode("utf-8"))
         digest.update(b"\0")
         digest.update(source.read_bytes())
@@ -65,11 +75,11 @@ def staged_project(project: Path) -> Path:
         raise RuntimeError(f"Temporary firmware path still contains whitespace: {destination}")
     destination.mkdir(parents=True, exist_ok=True)
     for source in files:
-        target = destination / source.relative_to(project)
+        target = destination / source.relative_to(mirror_root)
         target.parent.mkdir(parents=True, exist_ok=True)
         if not target.is_file() or target.read_bytes() != source.read_bytes():
             shutil.copy2(source, target)
-    return destination
+    return destination / project.relative_to(mirror_root)
 
 
 def parse_args(argv: list[str]) -> tuple[Path, list[str]]:

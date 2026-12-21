@@ -1,5 +1,5 @@
 # Christian, Majd
-"""Save OAK-D video, poses, and recording metadata."""
+"""Save OAK-D observations and optional camera media."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ class CameraSession:
         directory=None,
         metadata=None,
         raw_video=False,
+        save_media=True,
         on_saved=None,
     ):
         self.cv2 = cv2
@@ -39,10 +40,12 @@ class CameraSession:
         self.directory = directory
         self.metadata = metadata
         self.raw_video = raw_video
+        self.save_media = save_media
         self.on_saved = on_saved
         self.frame_times = None
         self.depth_times = None
         self.depth_frames = 0
+        self.source_depth_frames = 0
         self.source_frames = 0
         self.writer = None
         self.session = None
@@ -57,7 +60,7 @@ class CameraSession:
 
     @property
     def recording(self) -> bool:
-        return self.writer is not None and not self._closing
+        return self.session is not None and not self._finalized and not self._closing
 
     def start(self) -> None:
         if self.session is not None and not self._finalized:
@@ -70,33 +73,34 @@ class CameraSession:
         self.started_host_monotonic_ns = origin
         self.started = origin / 1e9
         self.started_utc = utc_now()
-        self.video_frames = self.source_frames = self.depth_frames = 0
+        self.video_frames = self.source_frames = self.depth_frames = self.source_depth_frames = 0
         self.pose_frames, self.observations = [], []
         if self.directory is None:
             self.session = create_session_directory("oak_pose", self.subject)
         else:
             self.session = self.directory
             self.session.mkdir(parents=True, exist_ok=False)
-        writer = self.cv2.VideoWriter(
-            str(self.session / "video.mp4"),
-            self.cv2.VideoWriter_fourcc(*"mp4v"),
-            VIDEO_FPS,
-            FRAME_SIZE,
-        )
-        if not writer.isOpened():
-            writer.release()
-            with contextlib.suppress(OSError):
-                self.session.rmdir()
-            self.session = None
-            raise RuntimeError("Could not open video.mp4 in the selected output folder")
-        self.writer = writer
+        if self.save_media:
+            writer = self.cv2.VideoWriter(
+                str(self.session / "video.mp4"),
+                self.cv2.VideoWriter_fourcc(*"mp4v"),
+                VIDEO_FPS,
+                FRAME_SIZE,
+            )
+            if not writer.isOpened():
+                writer.release()
+                with contextlib.suppress(OSError):
+                    self.session.rmdir()
+                self.session = None
+                raise RuntimeError("Could not open video.mp4 in the selected output folder")
+            self.writer = writer
         self._finalized = False
         self._closing = False
         try:
             self.frame_times = (self.session / "frame_times.jsonl").open(
                 "w", encoding="utf-8", buffering=1
             )
-            if self.raw_video and self.depth_enabled:
+            if self.save_media and self.raw_video and self.depth_enabled:
                 (self.session / "depth").mkdir()
                 self.depth_times = (self.session / "depth_times.jsonl").open(
                     "w", encoding="utf-8", buffering=1
@@ -154,14 +158,15 @@ class CameraSession:
             self.add_observation(sample, observation, host_monotonic_ns=host_monotonic_ns)
         # VideoWriter uses fixed FPS; duplicate when tracking is slower so
         # playback duration stays close to wall-clock recording time.
-        expected = min(
-            max(self.video_frames + 1, round(elapsed * VIDEO_FPS)),
-            self.video_frames + int(VIDEO_FPS),
-        )
-        first_video_frame = self.video_frames
-        while self.video_frames < expected:
-            self.writer.write(frame)
-            self.video_frames += 1
+        first_video_frame = self.video_frames if self.writer is not None else None
+        if self.writer is not None:
+            expected = min(
+                max(self.video_frames + 1, round(elapsed * VIDEO_FPS)),
+                self.video_frames + int(VIDEO_FPS),
+            )
+            while self.video_frames < expected:
+                self.writer.write(frame)
+                self.video_frames += 1
         self.source_frames += 1
         if self.frame_times is not None:
             self.frame_times.write(
@@ -173,7 +178,9 @@ class CameraSession:
                         "host_monotonic_ns": host_monotonic_ns,
                         "time_s": round(elapsed, 6),
                         "video_frame_index": first_video_frame,
-                        "encoded_copies": self.video_frames - first_video_frame,
+                        "encoded_copies": self.video_frames - first_video_frame
+                        if first_video_frame is not None
+                        else 0,
                     }
                 )
                 + "\n"
@@ -182,13 +189,16 @@ class CameraSession:
     def add_depth(self, frame) -> None:
         """Keep received depth maps lossless; pose processing must not replace them."""
         if (
-            self._closing
-            or self.depth_times is None
+            not self.recording
+            or not self.depth_enabled
             or frame.frame_time_ns < self.started_host_monotonic_ns
         ):
             return
         if frame.depth_mm.ndim != 2 or frame.depth_mm.dtype != "uint16":
             raise ValueError("Depth recording requires a two-dimensional uint16 millimetre map")
+        self.source_depth_frames += 1
+        if self.depth_times is None:
+            return
         relative = f"depth/{self.depth_frames:06d}.png"
         encoded, png = self.cv2.imencode(
             ".png", frame.depth_mm, [self.cv2.IMWRITE_PNG_COMPRESSION, 1]
@@ -247,11 +257,15 @@ class CameraSession:
                 "video_frame_count": self.video_frames,
                 "source_frame_count": self.source_frames,
                 "depth_frame_count": self.depth_frames,
+                "source_depth_frame_count": self.source_depth_frames,
+                "camera_media_saved": self.save_media,
                 "depth_times_file": "depth_times.jsonl"
-                if self.raw_video and self.depth_enabled
+                if self.save_media and self.raw_video and self.depth_enabled
                 else None,
-                "video_kind": "raw_rgb" if self.raw_video else "annotated_preview",
-                "video_mirrored": not self.raw_video,
+                "video_kind": ("raw_rgb" if self.raw_video else "annotated_preview")
+                if self.save_media
+                else None,
+                "video_mirrored": not self.raw_video if self.save_media else None,
                 "frame_times_file": "frame_times.jsonl",
                 "coordinate_system": "rgb_pixels_stereo_depth",
                 "timestamp_reference": FRAME_TIMESTAMP_REFERENCE,
@@ -261,8 +275,7 @@ class CameraSession:
                 "coordinate_note": (
                     "keypoints_2d are normalized raw-camera x/y; data x/y are raw "
                     "camera pixels. cup_detections bbox_xyxy are raw camera pixels. "
-                    f"video.mp4 is {'unmirrored raw RGB' if self.raw_video else 'mirrored for the operator'}; depth_m "
-                    "is RGB-aligned stereo depth"
+                    "depth_m is RGB-aligned stereo depth."
                 ),
                 "angle_note": (
                     "Elbow flexion uses the shoulder, elbow and wrist. Shoulder angles "
@@ -293,14 +306,18 @@ class CameraSession:
                 "video_frame_count": self.video_frames,
                 "source_frame_count": self.source_frames,
                 "depth_frame_count": self.depth_frames,
+                "source_depth_frame_count": self.source_depth_frames,
+                "camera_media_saved": self.save_media,
                 "depth_times_file": "depth_times.jsonl"
-                if self.raw_video and self.depth_enabled
+                if self.save_media and self.raw_video and self.depth_enabled
                 else None,
-                "video_kind": "raw_rgb" if self.raw_video else "annotated_preview",
+                "video_kind": ("raw_rgb" if self.raw_video else "annotated_preview")
+                if self.save_media
+                else None,
                 "frame_times_file": "frame_times.jsonl",
-                "video_fps": VIDEO_FPS,
+                "video_fps": VIDEO_FPS if self.save_media else None,
                 "stereo_depth_enabled": self.depth_enabled,
-                "video_mirrored": not self.raw_video,
+                "video_mirrored": not self.raw_video if self.save_media else None,
                 "hand_tracking": next(
                     (
                         item["hand_tracking_source"]
@@ -316,6 +333,9 @@ class CameraSession:
             },
         )
         self._finalized = True
-        print(f"REC saved: {self.session} ({len(self.pose_frames)} depth-backed pose frames)")
+        if (self.metadata or {}).get("robot_twin"):
+            print(f"REC closed: {self.session} ({self.depth_frames} depth maps)")
+        else:
+            print(f"REC saved: {self.session} ({len(self.pose_frames)} depth-backed pose frames)")
         if self.on_saved is not None:
             self.on_saved(self.session)

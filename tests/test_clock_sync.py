@@ -1,4 +1,4 @@
-# Christian
+# Christian, Majd
 """Verify BLE device clocks and camera samples share one monotonic timeline."""
 
 from __future__ import annotations

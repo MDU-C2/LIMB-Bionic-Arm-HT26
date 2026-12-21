@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check that training optimizations keep the original preprocessing and ranking."""
 
 from __future__ import annotations

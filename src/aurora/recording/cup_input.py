@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Capture camera frames independently of optional pose tracking."""
 
 from __future__ import annotations

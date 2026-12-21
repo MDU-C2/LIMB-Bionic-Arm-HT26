@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check a recorded cup trial through the live controller without hardware."""
 
 from __future__ import annotations

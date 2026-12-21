@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Offline planar fusion comparisons with an independent reference."""
 
 from __future__ import annotations

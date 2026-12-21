@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Portable EMG classifiers. Live use needs no training framework."""
 
 from __future__ import annotations

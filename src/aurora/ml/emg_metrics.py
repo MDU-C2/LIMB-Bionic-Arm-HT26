@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Scores kept per participant, including absent and missed phases."""
 
 from __future__ import annotations

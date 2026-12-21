@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Trajectory derivatives and the canonical DMP phase."""
 
 from __future__ import annotations

@@ -1,2 +1,2 @@
-# Christian och Majd
+# Majd, Christian
 """Recording programs used by the AURORA GUI."""

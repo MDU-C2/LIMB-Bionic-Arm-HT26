@@ -1,1 +1,0 @@
-"""AURORA sensor fusion package."""

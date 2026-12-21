@@ -24,15 +24,14 @@ class SimulationTabsMixin(MotionToolsMixin):
         self._heading(
             tab,
             "AURORA simulation",
-            "Control the left robot using the keyboard or the selected human arm with camera + IMUs + EMG.",
+            "Use keyboard control, live sensors, or recordings to drive the PyBullet arm.",
         )
 
         interactive = self._card(
             tab,
-            3,
-            "Interactive task simulator",
-            "Open the table-and-target scene with five arm actuators and hand controls. "
-            "Direct pose preview follows robot commands. Enable Motor physics for gravity, position motors and actuator speed limits.",
+            2,
+            "Keyboard simulation",
+            "Practise moving the arm and hand in the cup scene. Enable Motor physics to apply gravity, motor response and speed limits.",
         )
         self.interactive_button = ttk.Button(
             interactive,
@@ -75,8 +74,8 @@ class SimulationTabsMixin(MotionToolsMixin):
 
         fusion = self._card(
             tab,
-            2,
-            "Interactive simulator with live sensors",
+            4,
+            "Live sensor simulation",
             "1. Connect and open setup. Movement stays paused.\n"
             "2. Sit upright. Upper arm relaxed, elbow about 90°, open hand at marker 1, thumb up.\n"
             "3. Follow the mounting movements, relaxed EMG and firm grip in the setup window.\n"
@@ -162,6 +161,19 @@ class SimulationTabsMixin(MotionToolsMixin):
         self.workflow.bind_context(
             ttk.Entry(fusion_actions, textvariable=self.recording_subject, width=12)
         ).pack(side="left", padx=6)
+        tracking_actions = ttk.Frame(fusion, style="Card.TFrame")
+        tracking_actions.grid(row=3, column=0, sticky="w", pady=(8, 0))
+        self.tracking_button = ttk.Button(
+            tracking_actions,
+            text="Run guided tracking check",
+            command=lambda: self.start_live_control(tracking=True),
+        )
+        self.tracking_button.pack(side="left", padx=(0, 8))
+        ttk.Button(
+            tracking_actions,
+            text="Open tracking reports",
+            command=lambda: self._open_existing(self._tracking_report_root()),
+        ).pack(side="left")
         ttk.Button(
             fusion_settings,
             text="Open live BLE graphs",
@@ -189,12 +201,40 @@ class SimulationTabsMixin(MotionToolsMixin):
             fusion_settings, text="Use calibrated amplitude", command=self._use_amplitude_emg
         ).grid(row=9, column=2, columnspan=2, sticky="w", pady=6)
 
+        replay = self._card(
+            tab,
+            3,
+            "Replay a cup trial",
+            "Use saved camera observations, IMU and EMG. The simulator can replay trials without video or connected sensors.",
+        )
+        actions = ttk.Frame(replay, style="Card.TFrame")
+        actions.grid(row=2, column=0, sticky="w")
         self.replay_button = ttk.Button(
-            fusion,
+            actions,
             text="Replay a recorded cup trial (no sensors)",
             command=self.start_recorded_control,
         )
-        self.replay_button.grid(row=3, column=0, sticky="w", pady=(10, 0))
+        self.replay_button.pack(side="left", padx=(0, 8))
+        ttk.Button(actions, text="Browse recordings", command=self._open_review_library).pack(
+            side="left"
+        )
+        ttk.Button(
+            actions, text="DMP tools", command=lambda: self.workflow.open_advanced("trajectory")
+        ).pack(side="left", padx=8)
+        replay_options = ttk.Frame(replay, style="Card.TFrame")
+        replay_options.grid(row=3, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(replay_options, text="Grip source (also used live)", style="Card.TLabel").pack(
+            side="left", padx=(0, 8)
+        )
+        self.workflow.bind_context(
+            ttk.Combobox(
+                replay_options,
+                textvariable=self.fusion_grip_source,
+                values=("EMG", "Camera", "Auto"),
+                state="readonly",
+                width=10,
+            )
+        ).pack(side="left")
         advanced_live = BooleanVar(value=False)
         ttk.Checkbutton(
             fusion,
@@ -220,7 +260,7 @@ class SimulationTabsMixin(MotionToolsMixin):
             or (str(self.session.selected_trial) if self.session.selected_trial else None)
             or filedialog.askopenfilename(
                 title="Choose trial.json from a recorded cup trial",
-                initialdir=project_path(self.recording_output.get()),
+                initialdir=project_path(self.recordings_root.get() or self.recording_output.get()),
                 filetypes=(("Trial metadata", "trial.json"),),
             )
         )
@@ -236,7 +276,7 @@ class SimulationTabsMixin(MotionToolsMixin):
             "--replay",
             trial,
             "--grip-source",
-            "emg",
+            self.fusion_grip_source.get().lower(),
             "--mode",
             "dynamic" if self.dynamic_simulation.get() else "kinematic",
             "--camera-weight",
@@ -251,7 +291,7 @@ class SimulationTabsMixin(MotionToolsMixin):
             parallel=self._idle_cup_session(),
         )
 
-    def start_interactive_simulation(self) -> None:
+    def start_interactive_simulation(self, *, demo: str | None = None) -> None:
         """Launch the full AURORA task simulator in the managed environment."""
         if self.simulation_python is None:
             messagebox.showerror(
@@ -260,21 +300,32 @@ class SimulationTabsMixin(MotionToolsMixin):
             )
             return
         command = [str(self.simulation_python), "-u", str(INTERACTIVE_SIMULATION_SCRIPT)]
-        table_arguments = SimulationTabsMixin._table_arguments(self)
-        if table_arguments is None:
-            return
-        command += table_arguments
-        command += ["--mode", "dynamic" if self.dynamic_simulation.get() else "kinematic"]
-        command += SimulationTabsMixin._simulation_output_arguments(self)
+        title = "Interactive task simulator"
+        if demo == "cup":
+            command = [str(self.simulation_python), "-u", "-m", "aurora.simulation.dmp.v11", "--live", "--once"]
+            title = "V11 cup transfer"
+        elif demo == "checks":
+            command = [str(self.simulation_python), "-u", "-m", "aurora.gui.v11_lab"]
+            title = "V11 offline checks"
+        elif demo:
+            command += ["--demo", demo]
+            title = "Wave and grip demo"
+        else:
+            table_arguments = SimulationTabsMixin._table_arguments(self)
+            if table_arguments is None:
+                return
+            command += table_arguments
+            command += ["--mode", "dynamic" if self.dynamic_simulation.get() else "kinematic"]
+            command += SimulationTabsMixin._simulation_output_arguments(self)
         self._start_program(
-            "Interactive task simulator",
+            title,
             "simulation",
             command,
             parallel=all(process.kind == "preview" for process in self._active_processes()),
             stop_input=STOP_COMMAND,
         )
 
-    def start_live_control(self) -> None:
+    def start_live_control(self, *, tracking=False) -> None:
         """Launch the interactive task scene under camera and available-IMU control."""
         if self.simulation_python is None:
             messagebox.showerror(
@@ -341,7 +392,7 @@ class SimulationTabsMixin(MotionToolsMixin):
             f"--wrist-twist-axis={self.fusion_wrist_twist_axis.get()}",
         ]
         command += table_arguments
-        if self.fusion_depth.get():
+        if self.fusion_depth.get() or tracking:
             command.append("--depth")
         if getattr(self, "emg_model_path", None) is not None:
             if self.fusion_grip_source.get().lower() != "emg":
@@ -350,10 +401,19 @@ class SimulationTabsMixin(MotionToolsMixin):
                 )
                 return
             command += ["--emg-model", str(self.emg_model_path)]
+        if tracking:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            command += ["--tracking-check", str(self._tracking_report_root() / stamp)]
         command += SimulationTabsMixin._simulation_output_arguments(self)
         self._start_program(
-            "Interactive live sensor control", "simulation", command, stop_input=STOP_COMMAND
+            "Live tracking check" if tracking else "Interactive live sensor control",
+            "simulation",
+            command,
+            stop_input=STOP_COMMAND,
         )
+
+    def _tracking_report_root(self):
+        return project_path(self.recording_output.get()) / "derived" / "tracking_checks"
 
     def _simulation_output_arguments(self):
         arguments = []

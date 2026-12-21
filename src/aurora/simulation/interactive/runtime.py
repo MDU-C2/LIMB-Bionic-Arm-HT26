@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import csv
+import time
 import tkinter as tk
 
 import pybullet as p
@@ -14,6 +15,7 @@ from aurora.sensors.live_input import LiveSensorInput
 from aurora.sensors.replay_input import RecordedSensorInput
 from aurora.simulation.interactive.arm_control import get_angles_deg
 from aurora.simulation.interactive.dashboard import DashboardMixin
+from aurora.simulation.interactive.demo import DemoSequence
 from aurora.simulation.interactive.grasp_control import GraspMixin
 from aurora.simulation.interactive.hud import HudMixin
 from aurora.simulation.interactive.input_control import InputMixin
@@ -23,11 +25,15 @@ from aurora.simulation.interactive.scene import SceneMixin
 from aurora.simulation.interactive.settings import (
     CAMERA_MODES,
     FINGER_JOINT_TOKENS,
+    LIVE_ALIGNMENT_POSE_DEG,
+    LOWERED_POSE_DEG,
+    MAX_GRASP_CURL,
     OVERVIEW_CAMERA_PITCH_DEG,
     OVERVIEW_CAMERA_TARGET,
     OVERVIEW_CAMERA_YAW_DEG,
     SIMULATION_FREQUENCY_HZ,
 )
+from aurora.simulation.interactive.tracking_check import TrackingCheck
 from aurora.simulation.stepping import FixedStepClock
 
 
@@ -39,11 +45,25 @@ class InteractiveSimulator(
     def __init__(self, args):
         self.args = args
         self.dynamic_mode = args.mode == "dynamic"
+        self.demo = DemoSequence(args.demo) if getattr(args, "demo", None) else None
         self.live_sensor_input = None
+        self.live_zero_pose = LIVE_ALIGNMENT_POSE_DEG
+        self.live_zero_requested = False
         self.sensor_window = None
         self.live_signal_graphs = None
         self.telemetry_file = None
         self.torque_csv_file = None
+        self.tracking_check = (
+            TrackingCheck(
+                args.tracking_check,
+                mode=args.mode,
+                grip_source=args.grip_source,
+                camera_weight=args.camera_weight,
+                side=args.side,
+            )
+            if getattr(args, "tracking_check", None) is not None
+            else None
+        )
 
     def run(self) -> None:
         try:
@@ -58,16 +78,24 @@ class InteractiveSimulator(
                     continue
                 self.process_events()
                 for _ in range(self.steps_due):
-                    self.update_grasp()
-                    self.update_arm()
+                    self.update_control()
                     if not self.advance_physics():
                         break
+                if self.tracking_check is not None:
+                    self.update_tracking_check()
                 self.update_camera()
                 self.draw_hud()
                 self.update_dashboard()
                 self.clock.tick(SIMULATION_FREQUENCY_HZ)
         finally:
             self.close()
+
+    def update_control(self) -> None:
+        if self.demo is not None and not self.demo.finished:
+            self.demo.step(self)
+        else:
+            self.update_grasp()
+            self.update_arm()
 
     def initialize_task(self) -> None:
         """Initialize task state and optional telemetry files."""
@@ -79,6 +107,7 @@ class InteractiveSimulator(
         self.interact_requested = False
         self.target_collision_pending = False
         self.auto_grasp_phase = "reach"
+        self.reach_entry_index = None
         self.h_contact_stop = False
         self.fingertip_force_n = {finger: 0.0 for finger in FINGER_JOINT_TOKENS}
         self.active_fingertips = set()
@@ -99,6 +128,7 @@ class InteractiveSimulator(
         self.hand_position = self.default_position
         self.imu_euler_rad = self.default_orientation
         self.measured_angles_deg = {name: 0.0 for name in self.joint_indices}
+        self.joint_measurement_valid = False
         self.measured_motor_torque = {name: 0.0 for name in self.joint_indices}
         self.physics_snapshot = None
         self.frame_number = 0
@@ -137,6 +167,19 @@ class InteractiveSimulator(
             )
             self.torque_csv_writer.writeheader()
             print(f"Torque CSV: {self.args.torque_out}")
+
+    def update_tracking_check(self) -> None:
+        try:
+            self.tracking_check.sample(
+                time.monotonic(),
+                self.live_snapshot,
+                self.live_feedback_active,
+                get_angles_deg(self.arm),
+                self.measured_angles_deg if self.joint_measurement_valid else {},
+                self.arm.hand.curl / MAX_GRASP_CURL,
+            )
+        except OSError as error:
+            self.tracking_panel.report_error(error)
 
     def start_live_input(self) -> None:
         """Start camera and BLE/serial input when live control is selected."""
@@ -243,6 +286,19 @@ class InteractiveSimulator(
             return
         self.live_reset_requested = True
 
+    def set_live_zero(self, *, lowered):
+        if self.live_sensor_input is None or getattr(self.args, "replay", None):
+            return
+        pose = LOWERED_POSE_DEG if lowered else LIVE_ALIGNMENT_POSE_DEG
+        guide = getattr(self, "live_setup", None)
+        if guide is not None and not guide.set_zero(anatomical_reference_angles(pose)):
+            return
+        self.live_zero_pose = pose
+        self.live_feedback_active = False
+        self.live_zero_requested = True
+        if guide is None:
+            self.setup_text.set("Hold your chosen pose, then press Align and start USB control.")
+
     def repeat_live_preparation(self):
         self.live_feedback_active = False
         if self.live_setup is not None:
@@ -251,6 +307,12 @@ class InteractiveSimulator(
     def close(self) -> None:
         print("Simulation finished.")
         errors = []
+        if self.tracking_check is not None:
+            try:
+                if self.tracking_check.close():
+                    print(f"Live tracking check (partial): {self.tracking_check.path}", flush=True)
+            except OSError as error:
+                errors.append(f"tracking check: {error}")
         guide = getattr(self, "live_setup", None)
         if guide is not None:
             try:

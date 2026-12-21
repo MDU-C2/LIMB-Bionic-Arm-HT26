@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Small live window for a generic newline-delimited serial stream."""
 
 from __future__ import annotations

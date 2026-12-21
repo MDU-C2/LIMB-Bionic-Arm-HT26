@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Keep preparation, movement and rest cues separate from movement labels."""
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import time
 BASELINE_SECONDS = 0.0
 COUNTDOWN_SECONDS = 3.0
 TRIAL_SECONDS = 8.0
-REST_SECONDS = 20.0
+REST_SECONDS = 10.0
 PACE_PROMPTS = {
     "natural": "Subject moves the cup at a comfortable, natural pace.",
     "slow": "Subject moves more slowly than their natural pace, in one continuous movement.",

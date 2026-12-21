@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Tests for Human Mimic robot mapping and synthetic PyBullet playback."""
 
 from __future__ import annotations

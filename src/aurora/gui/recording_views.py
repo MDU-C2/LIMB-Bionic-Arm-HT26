@@ -28,18 +28,11 @@ class RecordingViewsMixin:
             "Record cup transfers",
             "Connect camera + BLE, calibrate the subject, then record each cup transfer.",
         )
-        self._build_cup_recording(tab)
-        self.recording_advanced_button = ttk.Button(
-            tab,
-            text="Raw signals and guided grip trials (Advanced Tools)",
-            command=lambda: self.workflow.open_advanced("raw"),
+        output_card = self._card(
+            tab, 2, "Save new trials", "Choose where this session writes new recordings."
         )
-        self.recording_advanced_button.grid(row=3, column=0, sticky="w", pady=(0, 10))
-        ttk.Label(tab, text="Choose the cup-trial output folder", style="PageSub.TLabel").grid(
-            row=4, column=0, sticky="w"
-        )
-        output = ttk.Frame(tab, style="Page.TFrame")
-        output.grid(row=5, column=0, sticky="ew", pady=6)
+        output = ttk.Frame(output_card, style="Card.TFrame")
+        output.grid(row=2, column=0, sticky="ew")
         output.columnconfigure(0, weight=1)
         self.workflow.bind_context(ttk.Entry(output, textvariable=self.recording_output)).grid(
             row=0, column=0, sticky="ew"
@@ -47,6 +40,18 @@ class RecordingViewsMixin:
         self.workflow.bind_context(
             ttk.Button(output, text="Browse", command=self._browse_recording_output)
         ).grid(row=0, column=1, padx=6)
+        ttk.Button(output, text="Review saved library", command=self._open_review_library).grid(
+            row=0,
+            column=2,
+            padx=(6, 0),
+        )
+        self._build_cup_recording(tab)
+        self.recording_advanced_button = ttk.Button(
+            tab,
+            text="Raw signals and guided grip trials (Tools)",
+            command=lambda: self.workflow.open_advanced("raw"),
+        )
+        self.recording_advanced_button.grid(row=4, column=0, sticky="w", pady=(0, 10))
 
     def _build_advanced_recording_controls(self, tab) -> None:
         source_card = self._card(

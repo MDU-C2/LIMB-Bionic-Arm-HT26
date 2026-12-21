@@ -16,6 +16,7 @@ from aurora.simulation.interactive.settings import (
     SIMULATION_FREQUENCY_HZ,
 )
 from aurora.simulation.interactive.torque_graph import TorqueGraph
+from aurora.simulation.interactive.tracking_panel import TrackingPanel
 from aurora.simulation.model.controller_params import ARM_MOTOR_FORCE_NM
 
 
@@ -67,7 +68,7 @@ class DashboardMixin:
             self.setup_button.pack(anchor="w", pady=6)
             tk.Button(
                 setup,
-                text="Pause / reset robot (retain valid calibration)",
+                text="Pause / reset sim arm",
                 command=self.pause_live_control,
             ).pack(anchor="w")
             if not getattr(self.args, "replay", None):
@@ -75,6 +76,27 @@ class DashboardMixin:
                     setup,
                     text="Sensors moved / repeat preparation",
                     command=self.repeat_live_preparation,
+                ).pack(anchor="w")
+                if getattr(self, "tracking_check", None) is None:
+                    zero_controls = tk.Frame(setup)
+                    zero_controls.pack(anchor="w", pady=(6, 0))
+                    tk.Label(zero_controls, text="Sim arm at zero").pack(side="left")
+                    zero_pose = tk.StringVar(zero_controls, value="Tabletop")
+                    tk.OptionMenu(zero_controls, zero_pose, "Tabletop", "Arm down").pack(side="left")
+                    tk.Button(
+                        zero_controls,
+                        text="Set live zero",
+                        command=lambda: self.set_live_zero(lowered=zero_pose.get() == "Arm down"),
+                    ).pack(side="left", padx=4)
+            check = getattr(self, "tracking_check", None)
+            if check is not None:
+                self.tracking_panel = TrackingPanel(
+                    self.sensor_window,
+                    check,
+                    lambda: (self.live_snapshot, self.live_feedback_active),
+                )
+                tk.Button(
+                    setup, text="Show live tracking check", command=self.tracking_panel.show
                 ).pack(anchor="w")
 
         if self.args.control == "camera-imu" and self.args.transport == "ble":
@@ -276,6 +298,8 @@ class DashboardMixin:
             guide = getattr(self, "live_setup", None)
             if guide is not None:
                 self.guidance_views.update(guide.view(), self.args.side, guide.message)
+            if hasattr(self, "tracking_panel"):
+                self.tracking_panel.refresh()
             if self.sensor_window.state() == "withdrawn":
                 self.sensor_window.update()
                 return

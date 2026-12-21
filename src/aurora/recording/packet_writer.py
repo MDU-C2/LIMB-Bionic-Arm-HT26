@@ -1,3 +1,4 @@
+# Majd, Christian
 """Write raw BLE notifications outside acquisition callbacks."""
 
 from __future__ import annotations

@@ -1,0 +1,12 @@
+{
+  "samples": 245,
+  "segments": {
+    "reach": 231,
+    "hold": 65,
+    "lift": 46,
+    "move": 223,
+    "down": 25,
+    "release": 77,
+    "back": 224
+  }
+}

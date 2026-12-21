@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check installed entry points from a different working directory."""
 
 from __future__ import annotations

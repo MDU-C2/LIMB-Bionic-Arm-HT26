@@ -41,7 +41,7 @@ the movement to repeat. These thresholds are initial collection settings to
 evaluate in the pilot; they are not published clinical acceptance thresholds.
 
 References go in `SUBJECT/references/R001_DATE_TIME/`. They contain raw signals,
-video, depth, actual cue timestamps and `alignment.json`. This file keeps passed
+camera observations, actual cue timestamps and `alignment.json`. This file keeps passed
 or failed status, mounting matrices, gyro biases, checks, settings, source hashes
 and code hashes. `reference_checks` also keeps IMU zero and EMG results. References which
 fail remain available for inspection. A finished sequence enables raw trials
@@ -73,10 +73,7 @@ outputs/recordings/S01/T001_DATE_TIME/
         packets.jsonl
         meta.json
     camera/
-        video.mp4
         frame_times.jsonl
-        depth/                  # stereo capture only, lossless uint16 PNG maps
-        depth_times.jsonl        # stereo capture only
         pose.json
         meta.json
 ```
@@ -120,23 +117,15 @@ not identify a disconnected wire or prove muscle activation. Clipping warnings
 do not discard raw samples or create grip labels. EMG training still excludes
 invalid windows through its own processing and reviewed labels.
 
-`video.mp4` is unmirrored RGB with lossy MP4 compression. The operator preview is
-mirrored and shows the latest tracked image with arm and finger lines. Its footer
-shows that image's age. Tracking older than one second or unavailable tracking
-falls back to live video without lines. Capture and saving continue independently
-of this display. `frame_times.jsonl` maps each received RGB frame to host
-receipt time, source/device sequence numbers, OAK device time and encoded video
-indices/copies. Fixed-rate video can repeat frames to approximate playback time;
-use the timestamp mapping for analysis.
+Cup recordings save camera observations in `pose.json` and source-frame
+timestamps in `frame_times.jsonl`. Stereo depth still contributes to the saved
+pose estimates during capture. The default does not write RGB video or raw
+depth maps. Use `--save-camera-media` with the cup recorder CLI when the trial
+requires RGB video and lossless depth maps.
 
-With stereo enabled, `depth/` keeps each received aligned depth map losslessly
-in millimetres, including zero/invalid values. `depth_times.jsonl` maps files to
-host receipt and OAK device timestamps. Camera metadata stores RGB intrinsics
-from the device calibration. RGB and depth share the OAK clock. Optional tracking
-uses the closest available depth map within 20 ms and records the time difference;
-this is a matching tolerance, not a claim of exact simultaneous exposure.
-Unmatched maps are still saved for later processing. OAK device time and ESP32
-device time are different clock domains and must not be compared directly.
+Older recordings may include `video.mp4`, `depth/` and `depth_times.jsonl`.
+Use the recorded timestamps for analysis. Fixed-rate video can repeat frames to
+approximate playback time. Raw RGB is unmirrored and the operator view is mirrored.
 
 `pose.json` contains tracking observations, all detected pose landmarks in
 MediaPipe index order, available hand landmarks, cup boxes/scores and estimated
@@ -166,7 +155,7 @@ times stay empty until the new clock fit is available. Review epochs separately.
 
 ## Raw diagnostics and derived data
 
-**Advanced Tools ? Raw capture** keeps individual BLE, camera and USB entry points
+**Tools → Raw capture** keeps individual BLE, camera and USB entry points
 available. Sources save separate folders with shared subject/session metadata.
 Guided grip captures add `emg_trial.json` cues and `emg_trial_features.csv`.
 Cues and older operator marker observations need review against actual movement.

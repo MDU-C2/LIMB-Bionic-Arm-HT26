@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check package extraction through path aliases and reject unsafe entries."""
 
 from __future__ import annotations

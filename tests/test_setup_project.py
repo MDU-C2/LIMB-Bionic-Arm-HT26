@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Check installer recovery and launch behavior without downloads or hardware."""
 
 from __future__ import annotations

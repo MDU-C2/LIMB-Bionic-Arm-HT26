@@ -1,3 +1,4 @@
+# Majd, Jonas Gerne
 """Pure EMG wire decoding. Unknown layouts never become legacy samples."""
 
 from __future__ import annotations

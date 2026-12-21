@@ -1,3 +1,4 @@
+# Majd, Christian
 """Stream file checksums without importing processing or loading whole recordings."""
 
 import hashlib

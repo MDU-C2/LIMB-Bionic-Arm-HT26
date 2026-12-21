@@ -1,4 +1,4 @@
-# Christian och Majd
+# Majd, Christian
 """Saved-label review, EMG experiments and explicit model selection."""
 
 from __future__ import annotations

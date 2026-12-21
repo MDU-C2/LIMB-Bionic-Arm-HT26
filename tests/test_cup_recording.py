@@ -1,4 +1,4 @@
-# Christian och Majd
+# Christian, Majd
 """Check trial files, calibration reuse and interrupted recordings."""
 
 from __future__ import annotations
@@ -132,7 +132,7 @@ class CupRecordingTests(unittest.TestCase):
                     _refresh_cup_guidance=Mock(),
                     cup_guidance=Mock(),
                     cup_state=SimpleNamespace(protocol={"phase": "rest"}),
-                    cup_cue=Mock(get=lambda: "REST 20 s"),
+                    cup_cue=Mock(get=lambda: "REST 10 s"),
                     cup_instruction=Mock(get=lambda: "Reset cup"),
                     cup_status=Mock(get=lambda: "Saved"),
                     recording_camera_side=Mock(get=lambda: "left"),
@@ -996,6 +996,7 @@ class CupRecordingTests(unittest.TestCase):
                 countdown=0,
                 rest=0,
             )
+            args.save_camera_media = True
             recorder = CupRecorder(args, live)
             recorder.reference_path = "references/R001_previous"
             with patch("aurora.recording.record_cup_trials.emit"):
@@ -1311,6 +1312,49 @@ class CupRecordingTests(unittest.TestCase):
             self.assertNotEqual(*saved)
             self.assertEqual(next_trial_number(output / "S01"), 3)
 
+    def test_stereo_trial_can_complete_without_saving_camera_media(self):
+        import numpy as np
+
+        reader = prepared_reader()
+        cv2 = Mock()
+        with tempfile.TemporaryDirectory() as temporary:
+            trials = CupTrialSession(
+                Path(temporary),
+                "S01",
+                "left",
+                reader,
+                cv2,
+                camera_metadata={"stereo_depth_enabled": True},
+                save_camera_media=False,
+            )
+            trials.start()
+            feed_samples(reader)
+            stamp = time.monotonic_ns()
+            trials.add_frame(
+                SimpleNamespace(
+                    latest_frame=object(),
+                    camera_sample=None,
+                    camera_observation={},
+                    frame_time_ns=stamp,
+                )
+            )
+            trials.camera.add_depth(
+                SimpleNamespace(
+                    frame_time_ns=stamp,
+                    depth_mm=np.zeros((2, 2), dtype=np.uint16),
+                )
+            )
+            trial = trials.stop()
+            manifest = json.loads((trial / "trial.json").read_text())
+            pose = json.loads((trial / "camera/pose.json").read_text())
+            self.assertTrue(manifest["complete"])
+            self.assertFalse(manifest["camera_media_saved"])
+            self.assertEqual(pose["observation_frame_count"], 1)
+            self.assertEqual(pose["source_depth_frame_count"], 1)
+            self.assertIsNone(pose["depth_times_file"])
+            self.assertFalse((trial / "camera/video.mp4").exists())
+            cv2.VideoWriter.assert_not_called()
+
     def test_uncalibrated_trial_saves_raw_data_and_calibration_status(self):
         reader = prepared_reader()
         reader.emg_estimator.reset()
@@ -1624,10 +1668,10 @@ class CupProtocolTests(unittest.TestCase):
         self.assertEqual(guide.view()["cue"], "GO")
         self.assertEqual(guide.go_ns, now[0])
         guide.finish()
-        self.assertEqual(guide.view()["cue"], "REST 20 s")
+        self.assertEqual(guide.view()["cue"], "REST 10 s")
         with self.assertRaises(ValueError):
             guide.begin("slow")
-        now[0] += 20_000_000_000
+        now[0] += 10_000_000_000
         guide.tick()
         self.assertEqual(guide.phase, "ready")
         guide.begin("slow")

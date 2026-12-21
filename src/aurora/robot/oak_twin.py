@@ -1,4 +1,4 @@
-# Majd
+# Majd, Christian
 """Record paired OAK-D frames and replay them from the local camera session."""
 
 import argparse

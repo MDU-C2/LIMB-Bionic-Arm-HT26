@@ -172,13 +172,15 @@ class SetupTests(unittest.TestCase):
             patch.object(setup_project.subprocess, "call", return_value=7) as launch,
             patch.object(setup_project, "install") as install,
             patch.object(setup_project, "verify") as verify,
-            patch.dict(os.environ),
+            patch.dict(os.environ, {"PYTHONPATH": "existing"}, clear=True),
         ):
             self.assertEqual(setup_project.main(["--launch"]), 7)
-            launch.assert_called_once_with(
-                [sys.executable, "-m", "aurora.gui.app"],
-                cwd=root,
-            )
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.args, ([sys.executable, "-m", "aurora.gui.app"],))
+            self.assertEqual(launch.call_args.kwargs["cwd"], root)
+            child = launch.call_args.kwargs["env"]
+            self.assertEqual(child["PYTHONPATH"], os.pathsep.join([str(root / "src"), "existing"]))
+            self.assertEqual(os.environ["PYTHONPATH"], "existing")
             install.assert_not_called()
             verify.assert_not_called()
             self.assertEqual(os.environ["AURORA_SIMULATION_PYTHON"], sys.executable)

@@ -1,4 +1,4 @@
-# Majd
+# Majd, Christian
 """Replay a single RGB recording against the existing simulated left arm."""
 
 from math import atan2, degrees, radians

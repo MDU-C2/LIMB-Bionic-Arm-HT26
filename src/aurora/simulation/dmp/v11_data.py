@@ -1,3 +1,4 @@
+# Christian, Majd
 """V11 archive eligibility, wrist preprocessing, kinematics and DMP fitting.
 
 Processed camera and IMU rows establish eligibility and timing. Raw camera

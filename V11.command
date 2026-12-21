@@ -1,4 +1,5 @@
 #!/bin/bash
+# Christian
 set -eu
 cd "$(dirname "$0")"
 py=.aurora/env/bin/python

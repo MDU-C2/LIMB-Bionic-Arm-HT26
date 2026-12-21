@@ -1,3 +1,4 @@
+# Christian, Majd
 """Offline demonstration-only fitting. No cup coordinates enter the training."""
 
 import json

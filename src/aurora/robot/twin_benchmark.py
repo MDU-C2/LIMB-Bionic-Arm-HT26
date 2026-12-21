@@ -1,4 +1,4 @@
-# Majd
+# Majd, Christian
 """Measure stationary robot tracking on the connected OAK-D without motor access."""
 
 from concurrent.futures import ThreadPoolExecutor

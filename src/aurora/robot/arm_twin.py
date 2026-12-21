@@ -1,4 +1,4 @@
-# Majd
+# Majd, Christian
 """Show camera-measured motion beside simulator commands and run taught robot moves."""
 
 import argparse

@@ -1,4 +1,4 @@
-# Majd
+# Majd, Christian
 """Calibration and simulation experiments for the front camera twin."""
 
 import tkinter as tk

@@ -85,6 +85,10 @@ assert REPOSITORY_ROOT == pathlib.Path.cwd()
 assert DOCUMENTATION_FILE.is_file()
 assert (RESOURCE_DIRECTORY / 'README.md').is_file()
 assert (RESOURCE_DIRECTORY / 'examples/simulation/demo/angles.npz').is_file()
+from aurora.simulation.dmp import v11
+assert v11.ROOT.is_relative_to(RESOURCE_DIRECTORY)
+assert len(v11.profiles()) == 7
+assert v11.direct_plan()[0].shape[0] == 201
 assert len(discover_recording_programs()) >= 4
 firmware_paths = {
     project.directory.relative_to(RESOURCE_DIRECTORY).as_posix()

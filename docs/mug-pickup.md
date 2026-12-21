@@ -6,7 +6,7 @@ Choose **Robot → Show demos → Simulator demos → Cup transfer (V11)**. Chri
 
 The December lab layout uses two white tables. The robot bench is 76 cm high. The 60 × 60 cm cup table is 72 cm high with a 20 cm gap between tables at the default setting. The shoulder reference is 116 cm above the floor, 28 cm behind the rear edge and 17 cm inward from the right edge as seen facing the robot. Marks 2 and 3 are 30 cm apart. Their depth (29 cm from the rear) and the short guide lines are estimates from the photos.
 
-V11 uses 34 cm shoulder-to-elbow and 30 cm elbow-to-wrist distances. The hand uses the existing CAD geometry. The cylinder is 10 cm high and approximately 7 cm wide with an assumed mass of 100 g. The torso is visual only. The bench footprint, base yaw and grip settings are approximations. The recorded manual demonstrations establish direction and approximate poses. The controller still uses the existing learned profiles and simulated joints, including joints that could not be moved by hand during filming. No motor calibration is implied.
+V11 uses 34 cm shoulder-to-elbow and 30 cm elbow-to-wrist distances. The hand uses the existing [simulation meshes](../hardware/cad/README.md). The cylinder is 10 cm high and approximately 7 cm wide with an assumed mass of 100 g. The torso is visual only. The bench footprint, base yaw and grip settings are approximations. The recorded manual demonstrations establish direction and approximate poses. The controller still uses the existing learned profiles and simulated joints, including joints that could not be moved by hand during filming. No motor calibration is implied.
 
 Adjust the table in **Tools → DMP / manual joints → Run V11 DMP cup transfer** or the camera form. The advanced window repeats until Q. The direct demonstration is a separate baseline that can miss the cup.
 
@@ -49,7 +49,7 @@ The in-memory bench replies immediately with synthetic boot, arrival, PWM and st
 
 **Compare video** takes a local recording and start and end times in seconds. Optionally enter the first and last time the cup travels sideways. The film aligns these events manually with reach, transport and release. Separate time labels keep the original clocks visible. A human demonstration cannot establish robot tracking accuracy.
 
-Results stay under `outputs/v11/checks`. The folder contains `audit.json`, `motor-path.csv`, `trials.csv`, `robustness.json`, `comparison.mp4` and its timing file. A new task replaces the corresponding result. The source recording is read-only.
+For a fresh output directory per experiment, use [local validation](validation.md). GUI results stay under `outputs/v11/checks`. The folder contains `audit.json`, `motor-path.csv`, `trials.csv`, `robustness.json`, `comparison.mp4` and its timing file. A new task replaces the corresponding result. The source recording is read-only.
 
 ## Physical playback after calibration
 

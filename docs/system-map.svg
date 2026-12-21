@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="546" viewBox="0 0 1080 546" role="img" aria-labelledby="title desc">
+  <title id="title">AURORA data and command paths</title>
+  <desc id="desc">The PC records sensor data, runs a separate PyBullet simulator and hosts physical controls. Physical commands travel over SSH to Orin and CAN to the controllers. The simulator has no direct motor output.</desc>
+  <defs>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; fill: #163149; font-size: 16px }
+      .heading { font-size: 26px; font-weight: bold }
+      .label { font-size: 13px; font-weight: bold; letter-spacing: 1.7px }
+      .name { font-size: 19px; font-weight: bold }
+      .small { font-size: 14px; fill: #435b6c }
+      .link { fill: none; stroke: #42637a; stroke-width: 2; marker-end: url(#arrow) }
+    </style>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto-start-reverse"><path d="M0 0L6 3L0 6Z" fill="#42637a"/></marker>
+  </defs>
+  <rect width="1080" height="546" rx="14" fill="#f6f9fb"/>
+  <text x="30" y="41" class="heading">AURORA  /  Three paths through the Control Center</text>
+  <text x="30" y="78" class="label" style="fill:#006b66">01   RECORD AND REVIEW</text>
+  <g fill="#e0f3ef" stroke="#90c7bd">
+    <rect x="30" y="91" width="292" height="85" rx="8"/>
+    <rect x="394" y="91" width="292" height="85" rx="8"/>
+    <rect x="758" y="91" width="292" height="85" rx="8"/>
+  </g>
+  <text x="49" y="124" class="name">Wearable + OAK-D</text>
+  <text x="49" y="151">EMG, two IMUs, camera</text>
+  <text x="413" y="124" class="name">PC recorder</text>
+  <text x="413" y="151">Raw signals, clocks, quality</text>
+  <text x="777" y="124" class="name">Saved trials</text>
+  <text x="777" y="151">Review, process and export</text>
+  <path class="link" d="M330 134H385"/><path class="link" d="M694 134H749"/>
+  <text x="358" y="119" class="small" text-anchor="middle">BLE</text>
+  <text x="358" y="156" class="small" text-anchor="middle">USB</text>
+  <text x="30" y="214" class="label" style="fill:#245d9c">02   SIMULATE ON THE PC</text>
+  <g fill="#e5effc" stroke="#96badb">
+    <rect x="30" y="227" width="292" height="85" rx="8"/>
+    <rect x="394" y="227" width="292" height="85" rx="8"/>
+    <rect x="758" y="227" width="292" height="85" rx="8"/>
+  </g>
+  <text x="49" y="260" class="name">Choose an input</text>
+  <text x="49" y="287">V11 demo, live data or replay</text>
+  <text x="413" y="260" class="name">PyBullet arm</text>
+  <text x="413" y="287">Virtual motion and contacts</text>
+  <text x="777" y="260" class="name">Offline checks</text>
+  <text x="777" y="287">V11 trials and path audit</text>
+  <path class="link" d="M330 270H385"/><path class="link" d="M694 270H749"/>
+  <text x="30" y="350" class="label" style="fill:#974116">03   OPERATE THE ARM IN THE LAB</text>
+  <g fill="#fff0df" stroke="#e6b487">
+    <rect x="30" y="363" width="292" height="85" rx="8"/>
+    <rect x="394" y="363" width="292" height="85" rx="8"/>
+    <rect x="758" y="363" width="292" height="85" rx="8"/>
+  </g>
+  <text x="49" y="396" class="name">PC motor controls</text>
+  <text x="49" y="423">Manual or taught mug plan</text>
+  <text x="413" y="396" class="name">Jetson Orin</text>
+  <text x="413" y="423">Local helper and SocketCAN</text>
+  <text x="777" y="396" class="name">ESP32 controllers</text>
+  <text x="777" y="423">Shoulder, elbow, hand/wrist</text>
+  <path class="link" marker-start="url(#arrow)" d="M330 406H385"/><path class="link" marker-start="url(#arrow)" d="M694 406H749"/>
+  <text x="358" y="391" class="small" text-anchor="middle">SSH</text>
+  <text x="722" y="391" class="small" text-anchor="middle">CAN</text>
+  <text x="30" y="488" class="name">The V11 trajectory stays in simulation.</text>
+  <text x="30" y="516">Physical mug playback uses a separate taught plan. Step counts and PWM cannot verify physical motion.</text>
+</svg>

@@ -1,3 +1,4 @@
+# Christian, Majd
 """Multi-demonstration DMP dataset, alignment, training, and playback tests."""
 
 from __future__ import annotations

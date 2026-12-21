@@ -281,10 +281,11 @@ class InputContractsTests(unittest.TestCase):
 
     def test_simulator_releases_independent_resources_when_live_cleanup_fails(self):
         import io
+        from types import SimpleNamespace
 
         from aurora.simulation.interactive import runtime
 
-        simulation = object.__new__(runtime.InteractiveSimulator)
+        simulation = runtime.InteractiveSimulator(SimpleNamespace(mode="dynamic"))
         simulation.live_sensor_input = Mock()
         simulation.live_sensor_input.close.side_effect = RuntimeError("stuck inference")
         simulation.sensor_window = Mock()

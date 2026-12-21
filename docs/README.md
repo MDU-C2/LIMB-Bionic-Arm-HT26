@@ -1,6 +1,10 @@
 # Guides
 
-Start with the [workflow guide](workflow-guide.md): shared session settings,
+Start with [the first offline run](start-here.md), then choose the
+[system map](architecture.md#system-map), [local validation](validation.md),
+[bench checklist](bench-checklist.md) or [open work](open-work.md).
+
+The [workflow guide](workflow-guide.md) covers shared session settings,
 illustrated calibration, recording/control and review/process/export.
 See [architecture](architecture.md) for maintained code boundaries.
 

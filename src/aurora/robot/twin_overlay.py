@@ -1,4 +1,4 @@
-# Majd
+# Majd, Christian
 """Shared visual observations for live and recorded robot frames."""
 
 from time import monotonic

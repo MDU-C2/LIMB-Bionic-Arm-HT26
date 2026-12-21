@@ -1,3 +1,4 @@
+# Majd
 """Cross-panel manual reference and mug playback, with no SSH or hardware."""
 
 import tempfile

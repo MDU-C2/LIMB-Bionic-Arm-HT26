@@ -1,4 +1,4 @@
-# Majd
+# Majd, Christian
 """Verify the RGB twin and its explicit hardware command boundary."""
 
 import unittest

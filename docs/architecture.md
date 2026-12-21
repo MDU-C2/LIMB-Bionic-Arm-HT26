@@ -4,6 +4,16 @@ The [workflow guide](workflow-guide.md) is the operator reference. Keep labels,
 defaults, examples and output descriptions consistent with the application.
 Module READMEs identify responsibilities and link to that guide.
 
+## System map
+
+![Recording and simulation run on the PC. Physical control uses a separate SSH and CAN path through Orin.](system-map.svg)
+
+The wearable and camera supply recordings or live input. The V11 simulator also
+works independently with its bundled timing model. A camera can gate a separate
+[physical mug plan](mug-pickup.md#physical-playback-after-calibration).
+[Manual homing](orin.md#manual-homing) establishes its working reference.
+The [offline checks](validation.md) never issue physical commands.
+
 ## Ownership
 
 | Boundary | Owner and entry points |
@@ -21,6 +31,8 @@ Module READMEs identify responsibilities and link to that guide.
 | Raw camera capture | `recording.cup_input` and `oak_session`; received RGB/depth independent of optional tracking |
 | Guided views | `gui.guidance`; local vector drawings consume protocol snapshots without advancing time |
 | Simulation | `simulation.interactive`; fixed physics steps, robot mapping/limits and optional displays |
+| Physical controls | `robot` and `scripts/orin` handle motor sessions, limits, homing and CAN communication |
+| Cup transfer | `simulation.dmp.v11` models the scene and `simulation.dmp.v11_trials` runs paired perturbations |
 | Saved data/research | `recording.saved_signals`, `emg_processing`, `exports`; optional `ml` training/evaluation |
 
 Live control and participant collection have different acquisition policies:

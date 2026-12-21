@@ -1,3 +1,4 @@
+# Majd
 """Exercise the existing nine-stage mug sequencer against in-memory feedback."""
 
 from aurora.robot.can_protocol import (

@@ -4,6 +4,21 @@ Use the [workflow guide](workflow-guide.md) for the operator sequence, visual
 preparation steps, trial timing, processing and export. This page describes the
 saved data and numerical reference fit.
 
+## Electrode placement
+
+For the Grove EMG Detector cable with white wires and red, black and white snap heads:
+
+| Lead | Electrode placement for grip |
+| --- | --- |
+| Red | Reference on a bony area near the elbow, away from the measured muscle. |
+| Black | Palm-facing forearm, over the muscle that firms when making a fist. |
+| White | Same muscle, a few centimetres towards the wrist from the black electrode. |
+
+Keep black and white in line along the muscle without overlapping the pads.
+Use clean, dry skin. These colours apply to this cable; see
+[Seeed's placement and cable diagrams](https://wiki.seeedstudio.com/Grove-EMG_Detector/#hardware-installation).
+Use battery power and BLE with USB and chargers disconnected while wearing electrodes.
+
 ## Before the first trial
 
 Attach both IMUs securely, connect camera + BLE under **Record**, then choose

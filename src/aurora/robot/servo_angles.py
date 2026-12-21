@@ -1,3 +1,4 @@
+# Majd
 """Hand firmware maps a larger PWM pulse to a smaller output angle."""
 
 from aurora.robot.can_protocol import SERVO_LIMITS

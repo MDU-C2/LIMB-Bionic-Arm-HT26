@@ -70,7 +70,7 @@ class ProjectTabsMixin:
             demos,
             0,
             "Simulator demos",
-            "V11 moves the cup from 2 to 3 and returns the arm to rest. Space pauses, R restarts and Q exits. Simulation only.",
+            "V11 and keyboard use the table set in Simulation. The gesture demo and offline checks use the default lab. In V11, Space pauses, R restarts and Q exits. Simulation only.",
         )
         demo_actions = ttk.Frame(demo, style="Card.TFrame")
         demo_actions.grid(row=2, column=0, sticky="w")

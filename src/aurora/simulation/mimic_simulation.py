@@ -26,7 +26,7 @@ from aurora.simulation.interactive.arm_control import (
     sync_to_pybullet,
 )
 from aurora.simulation.interactive.settings import SIMULATION_FREQUENCY_HZ
-from aurora.simulation.model.robot_model import load_left_arm
+from aurora.simulation.model.robot_model import load_lab_arm
 
 
 @dataclass(frozen=True)
@@ -136,7 +136,7 @@ def run_synthetic_mimic(
             )
         p.setGravity(0, 0, -9.81 if mode == "dynamic" else 0.0)
         p.setTimeStep(step_s)
-        robot = load_left_arm(p, base_position=(0.0, 0.0, 0.0))
+        robot = load_lab_arm(p, base_position=(0.0, 0.0, 0.0))
         joint_indices = build_joint_index_map(robot, p)
 
         initial_sample = HumanMotionSample(

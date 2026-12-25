@@ -60,18 +60,16 @@ class VideoTracker:
 
 class VideoTwin:
     def __init__(self, p):
+        from aurora.simulation.dmp.lab_scene import add_torso
         from aurora.simulation.interactive.arm_control import AuroraArm, build_joint_index_map
-        from aurora.simulation.model.robot_model import SIM_DIR, load_left_arm
+        from aurora.simulation.model.robot_model import load_lab_arm
 
         self.p = p
         self.arm = AuroraArm()
         self.cup = CupMarker(p, (0, 0, 0))
-        self.body = load_left_arm(p, (0, 0, 0))
+        self.body = load_lab_arm(p, (0, 0, 0))
         self.joints = build_joint_index_map(self.body, p)
-        visual = p.createVisualShape(p.GEOM_MESH, fileName=str(SIM_DIR / "arm" / "limb1_torso.stl"),
-                                     meshScale=(.001,) * 3, rgbaColor=(.38, .44, .54, 1))
-        p.createMultiBody(baseMass=0, baseVisualShapeIndex=visual, basePosition=(-.143, 0, -.298),
-                          baseOrientation=p.getQuaternionFromEuler((0, 0, -np.pi / 2)))
+        add_torso((0, 0, 0), facing=-1)
         self.view = p.computeViewMatrix((-.04, -1.6, -.30), (-.04, 0, -.30), (0, 0, 1))
         self.projection = p.computeProjectionMatrixFOV(40, .65, .05, 4)
 

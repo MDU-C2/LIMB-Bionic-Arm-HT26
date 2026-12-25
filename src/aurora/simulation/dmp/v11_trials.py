@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from aurora.paths import REPOSITORY_ROOT
-from aurora.simulation.dmp.table_settings import CUP_DIAMETER_CM, DEFAULT_TABLE
+from aurora.simulation.dmp.table_settings import CUP_DIAMETER_CM, DEFAULT_TABLE, LAB_GEOMETRY
 
 OUT = REPOSITORY_ROOT / "outputs/v11/checks"
 # First five columns in each saved V11 command, also used for joint perturbations.
@@ -124,7 +124,7 @@ def sweep(extra=0, seed=11, workers=3, out=OUT, progress=print, cancel=None):
             detail = f"error {row['final_error_cm']:.2f} cm" if row["released"] else "no stable release"
             progress(f"{i}/{len(jobs)}  {label}  {row['name']}  |  {detail}")
     temp.replace(out / "trials.csv")
-    report = dict(seed=seed, extra=extra, total=len(rows), passed=sum(r["passed"] for r in rows),
+    report = dict(lab_geometry=LAB_GEOMETRY, table_cm=DEFAULT_TABLE, seed=seed, extra=extra, total=len(rows), passed=sum(r["passed"] for r in rows),
                   failed=[r["name"] for r in rows if not r["passed"]])
     for key, group in (
         ("fixed", [r for r in rows if not r["recenter"]]),

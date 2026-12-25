@@ -6,7 +6,7 @@ New to AURORA? Start with the simulated cup transfer. You can run it without a r
 
 1. Open the project folder containing `Setup.bat`. Run **Setup.bat** once with internet access. On macOS or Linux use **Setup.command**. Allow setup to finish checking models and building firmware. It leaves the boards untouched.
 2. Open **Start.bat** or **Start.command**. After setup this works offline. If startup fails, check the [setup notes](../scripts/README.md) before changing packages.
-3. Choose **Robot → Show demos → Simulator demos → Cup transfer (V11)**. From the front, the arm reaches for marker **2** on the right, carries the cup to **3** on the left, releases it and returns. Allow about 78 simulated seconds. **Space** pauses, **R** restarts and **Q** exits.
+3. Choose **Robot → Show demos → Simulator demos → Cup transfer (V11)**. From the front, the arm reaches for marker **2** on the right, carries the cup to **3** on the left, releases it and returns. Allow about 76 simulated seconds. **Space** pauses, **R** restarts and **Q** exits.
 4. Check **Activity** and `outputs/v11/cup/result.json`. Look for `"passed": true` and `"released": true`. Review a failure in [V11 offline checks](mug-pickup.md#v11-offline-checks). The next GUI run can replace these files. Use the [local validation command](validation.md) to keep separate runs.
 
 ## Pick the next task

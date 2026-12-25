@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import math
-
 import pybullet as p
 import pygame
 
@@ -16,15 +14,14 @@ from aurora.simulation.interactive.arm_control import (
     set_wrist,
     step_toward,
 )
-from aurora.simulation.interactive.kinematics import calculate_ik_angles, is_reachable
+from aurora.simulation.interactive.demo import CUP_APPROACH, CUP_GRIP_CURL, has_side_grip_contact
+from aurora.simulation.interactive.kinematics import fit_side_approach, is_reachable
 from aurora.simulation.interactive.settings import (
     AUTO_GRASP_CURL_PER_SECOND,
-    AUTO_GRASP_WRIST_DEG,
     FINGER_CURL_PER_SECOND,
     FINGER_JOINT_TOKENS,
     FINGERTIP_CONTACT_FORCE_N,
     GRASP_CAPTURE_DISTANCE_M,
-    LOWERED_POSE_DEG,
     MAX_GRASP_CURL,
     MIN_GRASP_CURL,
     MIN_GRASP_FINGERTIPS,
@@ -34,6 +31,8 @@ from aurora.simulation.interactive.settings import (
 )
 from aurora.simulation.model.contact_feedback import grasp_is_ready
 from aurora.simulation.model.joint_limits import shared_grip_step
+
+SIDE_APPROACH = tuple(pose[:5] for _, _, pose in CUP_APPROACH)
 
 
 class GraspMixin:
@@ -60,94 +59,36 @@ class GraspMixin:
             self.h_reach_requested = False
             return
 
-        self.h_reach_requested = not scripted and (
+        self.h_reach_requested = not scripted and self.grasp_transform is None and (
             self.keys[pygame.K_h] or self.bullet_key_down("h")
         )
         if not self.h_reach_requested:
             self.h_contact_stop = False
-        elif (
-            self.hand_target_contact or self.hand_target_distance <= SAFE_REACH_DISTANCE_M
-        ) and not self.h_contact_stop:
-            self.h_contact_stop = True
-            self.notice_text = "Safe reach distance reached - H movement stopped"
+        if self.auto_grasp_pending and (interact_requested or open_requested):
+            self.auto_grasp_pending = False
+            self.auto_grasp_phase = "reach"
+            self.reach_entry_index = None
+            self.notice_text = "Assisted grasp canceled"
             self.notice_until_ms = pygame.time.get_ticks() + 1800
+            return
 
-        if self.auto_grasp_pending and self.auto_grasp_phase == "open":
-            if self.arm.hand.curl <= 0.01:
-                self.arm.hand.curl = 0.0
-                self.auto_grasp_phase = "reach"
-        elif (
-            self.auto_grasp_pending
-            and self.auto_grasp_phase == "reach"
-            and (self.hand_target_contact or self.hand_target_distance <= SAFE_REACH_DISTANCE_M)
-        ):
-            self.auto_grasp_phase = "close"
-            self.notice_text = "Cup reached - closing fingers"
-            self.notice_until_ms = pygame.time.get_ticks() + 1800
-
-        auto_reach_active = self.auto_grasp_pending and self.auto_grasp_phase == "reach"
-        reaching = (self.h_reach_requested and not self.h_contact_stop) or auto_reach_active
-        if reaching and not self.advance_reach_entry():
+        if self.auto_grasp_pending and self.auto_grasp_phase == "open" and self.arm.hand.curl <= 0.01:
+            self.arm.hand.curl = 0.0
+            self.auto_grasp_phase = "reach"
+        reaching = self.auto_grasp_phase == "reach" if self.auto_grasp_pending else (
+            self.h_reach_requested and not self.h_contact_stop
+        )
+        if reaching:
             try:
-                relative_x, relative_y, relative_z = self.target_relative_position
-                horizontal_distance = math.hypot(relative_x, relative_y)
-                target_shoulder_y, target_elbow_x = calculate_ik_angles(
-                    horizontal_distance,
-                    relative_z,
-                )
-                local_azimuth = math.atan2(relative_y, relative_x)
-                target_shoulder_z = math.degrees(math.pi / 2.0 - local_azimuth)
-                while target_shoulder_z > 180:
-                    target_shoulder_z -= 360
-                while target_shoulder_z <= -180:
-                    target_shoulder_z += 360
-
-                set_shoulder(
-                    self.arm,
-                    x=step_toward(
-                        self.arm.shoulder.angle_x,
-                        0.0,
-                        "shoulder_x",
-                        elapsed_s=self.loop_dt_s,
-                    ),
-                    y=step_toward(
-                        self.arm.shoulder.angle_y,
-                        target_shoulder_y,
-                        "shoulder_y",
-                        elapsed_s=self.loop_dt_s,
-                    ),
-                    z=step_toward(
-                        self.arm.shoulder.angle_z,
-                        target_shoulder_z,
-                        "shoulder_z",
-                        elapsed_s=self.loop_dt_s,
-                    ),
-                    mode="abs",
-                )
-                set_elbow(
-                    self.arm,
-                    x=step_toward(
-                        self.arm.elbow.angle_x,
-                        target_elbow_x,
-                        "elbow_x",
-                        elapsed_s=self.loop_dt_s,
-                    ),
-                    mode="abs",
-                )
-                if auto_reach_active:
-                    set_wrist(
-                        self.arm,
-                        step_toward(
-                            self.arm.wrist.rotation,
-                            AUTO_GRASP_WRIST_DEG,
-                            "wrist_rotation",
-                            elapsed_s=self.loop_dt_s,
-                        ),
-                        mode="abs",
-                    )
+                self.advance_reach_entry()
             except ValueError as error:
-                self.notice_text = f"Target cannot be reached: {error}"
-                self.notice_until_ms = pygame.time.get_ticks() + 1800
+                self.auto_grasp_pending = False
+                self.auto_grasp_phase = "reach"
+                self.reach_entry_index = None
+                self.h_contact_stop = self.h_reach_requested
+                self.notice_text = f"Approach stopped: {error}"
+                self.notice_until_ms = pygame.time.get_ticks() + 2600
+                return
 
         if self.auto_grasp_pending and self.auto_grasp_phase in {"open", "close"}:
             auto_hand_step = AUTO_GRASP_CURL_PER_SECOND * self.loop_dt_s
@@ -185,12 +126,15 @@ class GraspMixin:
                     hand_step,
                 )
 
-        # F secures a nearby cup. Space starts the assisted reach and grip.
+        # F assists a hand already touching the cup. Never attach across empty space.
         manual_grasp_requested = (
-            close_requested and self.hand_target_distance <= GRASP_CAPTURE_DISTANCE_M
+            close_requested and not open_requested and not self.auto_grasp_pending
+            and self.hand_target_distance <= GRASP_CAPTURE_DISTANCE_M
+            and (self.hand_target_contact or has_side_grip_contact(self))
         )
         live_grasp_ready = (
             self.args.control == "camera-imu"
+            and not self.auto_grasp_pending
             and self.live_feedback_active
             and self.live_snapshot is not None
             and self.live_snapshot.hand_curl is not None
@@ -209,13 +153,7 @@ class GraspMixin:
             and self.grasp_transform is None
             and self.hand_link_index != -1
         ):
-            if interact_requested and self.auto_grasp_pending:
-                self.auto_grasp_pending = False
-                self.auto_grasp_phase = "reach"
-                self.notice_text = "Assisted grasp canceled"
-                self.notice_until_ms = pygame.time.get_ticks() + 1800
-                print(self.notice_text)
-            elif (
+            if (
                 manual_grasp_requested
                 or live_grasp_ready
                 or (
@@ -225,14 +163,16 @@ class GraspMixin:
                         self.arm.hand.curl,
                         self.hand_target_distance,
                         len(self.active_fingertips),
-                        min_curl=MIN_GRASP_CURL,
+                        min_curl=CUP_GRIP_CURL,
                         capture_distance_m=GRASP_CAPTURE_DISTANCE_M,
                         min_fingertip_contacts=MIN_GRASP_FINGERTIPS,
                     )
+                    and "thumb" in self.active_fingertips
                 )
             ):
                 self.auto_grasp_pending = False
                 self.auto_grasp_phase = "reach"
+                self.reach_entry_index = None
                 self.latched_fingertip_force_n = dict(self.fingertip_force_n)
                 target_position_world, target_orientation_world = p.getBasePositionAndOrientation(
                     self.target_body
@@ -309,7 +249,7 @@ class GraspMixin:
             ):
                 self.auto_grasp_pending = False
                 self.auto_grasp_phase = "reach"
-                self.notice_text = f"Grip failed: {len(self.active_fingertips)}/{MIN_GRASP_FINGERTIPS} fingertip contacts"
+                self.notice_text = "Grip failed - thumb and opposing fingertip contact required"
                 self.notice_until_ms = pygame.time.get_ticks() + 2600
                 print(self.notice_text)
             elif interact_requested:
@@ -359,25 +299,40 @@ class GraspMixin:
             self.notice_text = "Target released"
             self.notice_until_ms = pygame.time.get_ticks() + 1800
             print(self.notice_text)
-    def advance_reach_entry(self) -> bool:
-        """Raise the lowered arm outside the table before reaching for the cup."""
+
+    def advance_reach_entry(self) -> None:
+        """Follow one open-hand side approach for H and Space."""
         angles = get_angles_deg(self.arm)
         if self.reach_entry_index is None:
-            if any(abs(value - LOWERED_POSE_DEG[name]) > 3 for name, value in angles.items()):
-                return False
-            self.reach_entry_index = 0
-        names = ("shoulder_y", "shoulder_z", "elbow_x")
-        targets = dict(zip(names, TABLETOP_ENTRY_POSES_DEG[self.reach_entry_index], strict=True))
-        stepped = {
-            name: step_toward(angles[name], target, name, elapsed_s=self.loop_dt_s)
-            for name, target in targets.items()
-        }
-        set_shoulder(self.arm, y=stepped["shoulder_y"], z=stepped["shoulder_z"])
+            reachable, reason = is_reachable(self.target_relative_position)
+            if not reachable:
+                raise ValueError(reason)
+            self.reach_path = TABLETOP_ENTRY_POSES_DEG + fit_side_approach(self, SIDE_APPROACH)
+            above = self.hand_position[2] > self.table_bounds[1][2] + SAFE_REACH_DISTANCE_M
+            self.reach_entry_index = len(TABLETOP_ENTRY_POSES_DEG) - 1 if above else 0
+        path = self.reach_path
+        names = ("shoulder_x", "shoulder_y", "shoulder_z", "elbow_x", "wrist_rotation")
+        targets = dict(zip(names, path[self.reach_entry_index], strict=True))
+        stepped = {}
+        for name, target in targets.items():
+            # Plan in the reference range, then restore the keyboard's full turns.
+            offset = 360 * round((angles[name] - target) / 360) if self.arm.free_rotation else 0
+            stepped[name] = offset + step_toward(
+                angles[name] - offset, target, name, elapsed_s=self.loop_dt_s
+            )
+            targets[name] = target + offset
+        set_shoulder(self.arm, x=stepped["shoulder_x"], y=stepped["shoulder_y"], z=stepped["shoulder_z"])
+        set_wrist(self.arm, stepped["wrist_rotation"])
         set_elbow(self.arm, x=stepped["elbow_x"])
         feedback = self.measured_angles_deg if self.dynamic_mode else stepped
         if all(abs(feedback[name] - targets[name]) < 0.5 for name in names):
             self.reach_entry_index += 1
-            if self.reach_entry_index == len(TABLETOP_ENTRY_POSES_DEG):
+            if self.reach_entry_index == len(path):
                 self.reach_entry_index = None
-        return True
+                if self.auto_grasp_pending:
+                    self.auto_grasp_phase = "close"
+                else:
+                    self.h_contact_stop = True
+                    self.notice_text = "Approach complete - hold F to grip"
+                    self.notice_until_ms = pygame.time.get_ticks() + 1800
 

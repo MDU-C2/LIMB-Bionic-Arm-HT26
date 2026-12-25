@@ -21,7 +21,7 @@ from aurora.simulation.model.robot_model import (
     LEFT_ARM_JOINTS,
     LEFT_GRIP_OFFSET_M,
     LEFT_HAND_LINK,
-    load_left_arm,
+    load_lab_arm,
 )
 
 
@@ -167,7 +167,7 @@ class SimulationDynamicsTests(SimulationPhysicsCase):
         self.assertLess(np.linalg.norm(np.asarray(payload_position) - hand_position), 0.025)
 
     def test_planar_geometric_ik_uses_model_grip_length(self) -> None:
-        robot = load_left_arm(p)
+        robot = load_lab_arm(p)
         dynamics = ArmDynamics(
             robot,
             p,
@@ -214,14 +214,15 @@ class SimulationDynamicsTests(SimulationPhysicsCase):
         with self.assertRaises(ValueError):
             estimate_contact_force_n(0.0, 0.0, -1.0)
 
-    def test_assisted_grasp_accepts_contact_or_close_proximity(self) -> None:
+    def test_assisted_grasp_requires_contact_and_close_proximity(self) -> None:
         settings = {
             "min_curl": 0.45,
             "capture_distance_m": 0.14,
             "min_fingertip_contacts": 2,
         }
-        self.assertTrue(grasp_is_ready(0.5, 0.20, 2, **settings))
-        self.assertTrue(grasp_is_ready(0.5, 0.12, 0, **settings))
+        self.assertTrue(grasp_is_ready(0.5, 0.12, 2, **settings))
+        self.assertFalse(grasp_is_ready(0.5, 0.20, 2, **settings))
+        self.assertFalse(grasp_is_ready(0.5, 0.12, 0, **settings))
         self.assertFalse(grasp_is_ready(0.3, 0.12, 2, **settings))
         self.assertFalse(grasp_is_ready(0.5, 0.20, 1, **settings))
 

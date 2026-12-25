@@ -58,12 +58,12 @@ def render_pose(doc, mapping):
     from pybullet_utils.bullet_client import BulletClient
 
     from aurora.simulation.interactive.arm_control import build_joint_index_map
-    from aurora.simulation.model.robot_model import load_left_arm
+    from aurora.simulation.model.robot_model import load_lab_arm
 
     angles = pose_angles(doc, mapping)
     client = BulletClient(connection_mode=p.DIRECT)
     try:
-        body = load_left_arm(client, (0, 0, .75), p.getQuaternionFromEuler((0, 0, pi)))
+        body = load_lab_arm(client, (0, 0, .75), p.getQuaternionFromEuler((0, 0, pi)))
         joints = build_joint_index_map(body, client)
         for key, angle in angles.items():
             client.resetJointState(body, joints[key], angle)

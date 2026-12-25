@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import math
 from datetime import datetime
 from tkinter import BooleanVar, StringVar, filedialog, messagebox, ttk
 
@@ -13,6 +12,7 @@ from aurora.gui.project_support import (
     project_path,
 )
 from aurora.recording.common import STOP_COMMAND
+from aurora.simulation.dmp.table_settings import DIMENSIONS, validate_table
 
 
 class SimulationTabsMixin(MotionToolsMixin):
@@ -31,7 +31,7 @@ class SimulationTabsMixin(MotionToolsMixin):
             tab,
             2,
             "Keyboard simulation",
-            "Practise moving the arm and hand in the cup scene. Enable Motor physics to apply gravity, motor response and speed limits.",
+            "Rotate all five arm joints freely in simulation. Table clearance checks and finger limits still apply.",
         )
         self.interactive_button = ttk.Button(
             interactive,
@@ -61,15 +61,17 @@ class SimulationTabsMixin(MotionToolsMixin):
 
         table_settings = ttk.Frame(interactive, style="Card.TFrame")
         table_settings.grid(row=5, column=0, sticky="w", pady=(8, 0))
-        ttk.Label(table_settings, text="Tabletop width × depth (cm)", style="Card.TLabel").pack(
-            side="left"
-        )
-        ttk.Entry(table_settings, textvariable=self.table_width_cm, width=8).pack(
-            side="left", padx=6
-        )
-        ttk.Label(table_settings, text="×", style="Card.TLabel").pack(side="left")
-        ttk.Entry(table_settings, textvariable=self.table_depth_cm, width=8).pack(
-            side="left", padx=6
+        for column, (key, label) in enumerate(zip(
+            DIMENSIONS, ("Width", "Depth", "Height", "Shoulder to rear edge"), strict=True
+        )):
+            ttk.Label(table_settings, text=label + " (cm)", style="Card.TLabel").grid(
+                row=0, column=column, sticky="w", padx=(0, 10)
+            )
+            ttk.Entry(table_settings, textvariable=getattr(self, f"table_{key}_cm"), width=8).grid(
+                row=1, column=column, sticky="w"
+            )
+        ttk.Button(table_settings, text="Reset lab", command=self._reset_lab).grid(
+            row=1, column=4, padx=4
         )
 
         fusion = self._card(
@@ -303,6 +305,10 @@ class SimulationTabsMixin(MotionToolsMixin):
         title = "Interactive task simulator"
         if demo == "cup":
             command = [str(self.simulation_python), "-u", "-m", "aurora.simulation.dmp.v11", "--live", "--once"]
+            layout = SimulationTabsMixin._table_arguments(self, v11=True)
+            if layout is None:
+                return
+            command += layout
             title = "V11 cup transfer"
         elif demo == "checks":
             command = [str(self.simulation_python), "-u", "-m", "aurora.gui.v11_lab"]
@@ -428,16 +434,30 @@ class SimulationTabsMixin(MotionToolsMixin):
                     arguments += [option, str(root / name)]
         return arguments
 
-    def _table_arguments(self) -> list[str] | None:
-        values = []
+    def _reset_lab(self):
+        for key, dim in DIMENSIONS.items():
+            getattr(self, f"table_{key}_cm").set(str(dim.default))
+
+    def _table_values(self):
         try:
-            for attribute in ("table_width_cm", "table_depth_cm"):
-                variable = getattr(self, attribute, None)
-                value = float(variable.get()) if variable is not None else 60
-                if not math.isfinite(value) or value < 12:
-                    raise ValueError("Table dimensions must be at least 12 cm.")
-                values.append(str(value))
+            values = []
+            for name, dim in DIMENSIONS.items():
+                variable = getattr(self, f"table_{name}_cm", None)
+                values.append(float(variable.get()) if variable is not None else dim.default)
+            validate_table(values)
+            return tuple(values)
         except ValueError as error:
             messagebox.showerror("Invalid table size", str(error))
             return None
-        return ["--table-width-cm", values[0], "--table-depth-cm", values[1]]
+
+    def _table_arguments(self, *, v11=False) -> list[str] | None:
+        table = SimulationTabsMixin._table_values(self)
+        if table is None:
+            return None
+        arguments = []
+        for (name, dim), value in zip(DIMENSIONS.items(), table, strict=True):
+            if v11 and value == dim.default:
+                continue
+            flag = "--" + name if v11 else f"--table-{name}-cm"
+            arguments += [flag, str(int(value)) if value == int(value) else str(value)]
+        return arguments

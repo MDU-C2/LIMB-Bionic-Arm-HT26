@@ -4,11 +4,24 @@
 from __future__ import annotations
 
 import argparse
-import math
 from pathlib import Path
 
 from aurora.sensors.imu_twist import DEFAULT_TWIST_AXIS, TWIST_AXES
 from aurora.sensors.settings import DEFAULT_BLE_DEVICE_NAME, DEFAULT_GRIP_SOURCE
+from aurora.simulation.dmp.table_settings import (
+    ARM_BASE_POSITION_M as ARM_BASE_POSITION_M,
+)
+from aurora.simulation.dmp.table_settings import (
+    ARM_BASE_YAW_DEG as ARM_BASE_YAW_DEG,
+)
+from aurora.simulation.dmp.table_settings import (
+    CAMERA,
+    CUP_DIAMETER_CM,
+    CUP_HEIGHT_CM,
+    DEFAULT_TABLE,
+    DIMENSIONS,
+    validate_table,
+)
 from aurora.simulation.model.joint_limits import LEFT_ARM_LIMITS_DEG as LEFT_ARM_LIMITS_DEG
 from aurora.simulation.model.robot_model import LEFT_GRIP_OFFSET_M
 
@@ -79,17 +92,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--tracking-check", type=Path, help="New folder for a guided live tracking report"
     )
-    parser.add_argument("--table-width-cm", type=float, default=60)
-    parser.add_argument("--table-depth-cm", type=float, default=60)
+    for name, dim in DIMENSIONS.items():
+        parser.add_argument(f"--table-{name}-cm", type=float, default=dim.default, help=dim.label)
     args = parser.parse_args(argv)
+    args.table = tuple(getattr(args, f"table_{name}_cm") for name in DIMENSIONS)
+    try:
+        validate_table(args.table)
+    except ValueError as error:
+        parser.error(str(error))
     if args.demo and (
         args.mode != "kinematic"
         or args.control != "keyboard"
         or args.replay is not None
         or args.side != "left"
-        or (args.table_width_cm, args.table_depth_cm) != (60, 60)
+        or args.table != DEFAULT_TABLE
     ):
-        parser.error("--demo uses the default left-arm kinematic keyboard scene and 60 cm table")
+        parser.error("--demo uses the default left-arm kinematic keyboard scene and nominal table")
     if args.replay is not None:
         args.control = "camera-imu"
         args.transport = "ble"
@@ -114,38 +132,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--baud must be positive")
     if not 0.0 <= args.camera_weight <= 1.0:
         parser.error("--camera-weight must be between 0 and 1")
-    if any(
-        not math.isfinite(value) or value < 12
-        for value in (
-            args.table_width_cm,
-            args.table_depth_cm,
-        )
-    ):
-        parser.error("Table width and depth must be finite and at least 12 cm")
     return args
 
 
 SIMULATION_FREQUENCY_HZ = 60
 PHYSICS_SUBSTEPS = 4
-TARGET_RADIUS_M = 0.04
-TARGET_HEIGHT_M = 0.10
+CUP_START_CLEARANCE_M = 0.002
+TARGET_RADIUS_M = CUP_DIAMETER_CM / 200
+TARGET_HEIGHT_M = CUP_HEIGHT_CM / 100
 SAFE_REACH_DISTANCE_M = 0.10
-# The HUD rounds to two decimals. A little margin avoids showing 0.20 m while
-# rejecting the manual F grip because the unrounded distance is just above it.
-GRASP_CAPTURE_DISTANCE_M = 0.25
+GRASP_CAPTURE_DISTANCE_M = 0.10
 TARGET_NORMAL_MASS_KG = 0.1
-TABLE_TOP_HEIGHT_M = 0.425
-GROUND_HEIGHT_M = -0.12
+GROUND_HEIGHT_M = 0.0
 TABLE_THICKNESS_M = 0.03
-TABLE_CENTER_XY = (0.0, 0.58)
-# The torso centerline is world X=0. Keep the left shoulder outside the
-# tabletop edge, with an inward mounting angle for the pick-and-place task.
-ARM_BASE_POSITION_M = (-0.43, 0.0, 0.7)
-ARM_BASE_YAW_DEG = -40.0
-OVERVIEW_CAMERA_TARGET = (-0.10, 0.35, 0.45)
-OVERVIEW_CAMERA_DISTANCE_M = 1.35
-OVERVIEW_CAMERA_YAW_DEG = 0
-OVERVIEW_CAMERA_PITCH_DEG = -28
+(OVERVIEW_CAMERA_DISTANCE_M, OVERVIEW_CAMERA_YAW_DEG,
+ OVERVIEW_CAMERA_PITCH_DEG, OVERVIEW_CAMERA_TARGET) = CAMERA
 HAND_GRIP_OFFSET_M = LEFT_GRIP_OFFSET_M
 MIN_GRASP_CURL = 0.45
 MAX_GRASP_CURL = 1.5
@@ -153,7 +154,6 @@ MIN_GRASP_FINGERTIPS = 2
 FINGERTIP_CONTACT_FORCE_N = 0.15
 CONTACT_STIFFNESS_N_PER_M = 500.0
 AUTO_GRASP_CURL_PER_SECOND = 0.6
-AUTO_GRASP_WRIST_DEG = 20.0
 
 FINGER_CURL_PER_SECOND = 3.0
 FINGER_JOINT_TOKENS = ("thumb", "index", "middle", "ring", "pinky")
@@ -174,10 +174,18 @@ LOWERED_POSE_DEG = {
     "elbow_x": 0.0,
     "wrist_rotation": 0.0,
 }
+# Face forward at keyboard reset, leaving swing in both directions.
+# Keep the calibrated sensor reference and physical travel limits independent.
+KEYBOARD_REST_DEG = dict(LOWERED_POSE_DEG, shoulder_z=ARM_BASE_YAW_DEG)
+TABLE_CLEARANCE_M = 0.003
+
+# Rotate outward and bend beside the edge before lifting. A straight
+# forward lift from the lowered pose would intersect the cup table.
+# Order matches get_angles_deg: rotation, elevation, azimuth, elbow, wrist.
 TABLETOP_ENTRY_POSES_DEG = (
-    (45, -40, 0),
-    (45, -40, 40),
-    (45, -35, 40),
-    (45, -35, 45),
+    (60, 75, -40, 0, 90),
+    (60, 75, -40, 60, 90),
+    (60, 45, -40, 60, 90),
+    tuple(READY_POSE_DEG.values()),
 )
 CAMERA_MODES = ("overview", "shoulder", "hand")

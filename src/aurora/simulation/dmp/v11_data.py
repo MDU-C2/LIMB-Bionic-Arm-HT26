@@ -347,13 +347,13 @@ class _SceneKinematics:
         from aurora.simulation.model.robot_model import (
             LEFT_HAND_LINK,
             link_name_index,
-            load_left_arm,
+            load_lab_arm,
         )
 
         self.p = p
         self.connection = p.connect(p.DIRECT)
         orientation = p.getQuaternionFromEuler([0, 0, math.radians(ARM_BASE_YAW_DEG)])
-        self.robot = load_left_arm(p, ARM_BASE_POSITION_M, orientation)
+        self.robot = load_lab_arm(p, ARM_BASE_POSITION_M, orientation)
         self.joints = build_joint_index_map(self.robot, p)
         self.hand = link_name_index(self.robot, p)[LEFT_HAND_LINK]
 

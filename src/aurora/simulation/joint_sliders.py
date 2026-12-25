@@ -14,7 +14,7 @@ import pybullet as p
 
 from aurora.recording.common import enable_ctrl_break_as_interrupt
 from aurora.simulation.model.joint_limits import HARDWARE_JOINT_LIMITS_DEG, JOINT_LIMITS_RAD
-from aurora.simulation.model.robot_model import JOINT_MAPPING, joint_index, load_left_arm
+from aurora.simulation.model.robot_model import JOINT_MAPPING, joint_index, load_lab_arm
 
 DEFAULT_ANGLES_DEG = (36.0, 37.47, 13.26, -18.95)
 SLIDER_ORDER = (1, 2, 3, 0)  # Shoulder controls first, matching Oscar's UI.
@@ -52,7 +52,7 @@ def main() -> None:
             cameraTargetPosition=(0.0, 0.0, -0.30),
         )
 
-        robot = load_left_arm(
+        robot = load_lab_arm(
             p,
             base_position=(0, 0, 0),
             base_orientation=p.getQuaternionFromEuler((math.pi / 2, 0, math.pi / 2)),

@@ -1,11 +1,19 @@
 # AURORA joint limits and coordinate conventions
 
-The simulator represents the built LIMB prosthesis, not the full anatomical
-range of a human arm. Its default limits come from the final HT25 motor
-firmware at commit
+Manual keyboard simulation allows continuous rotation on all five arm joints.
+H and Space approach each target by the shortest rotation from the current
+keyboard angle. Table clearance, finger travel and movement speeds still apply. A pose reached
+with the keyboard may be outside the physical arm's range. The physical
+controller uses its own [homing and taught limits](orin.md#manual-homing).
+
+The separate V11 transfer simulation allows 90 degrees of elbow and shoulder
+elevation travel. A passing V11 trial does not establish physical travel.
+
+Live simulation and interactive assisted reach targets use the HT25 reference ranges
+below. These values come from the HT25 firmware at commit
 [`cbbe903`](https://github.com/MDU-C2/LIMB-HT25/tree/cbbe903c66e6b0bf9944b1183f3d3aa2cb8270bc).
 
-| Movement | Simulated range | Firmware evidence |
+| Movement | HT25 reference range | Firmware evidence |
 | --- | ---: | --- |
 | Shoulder up/down | 0 to about 75 deg | Firmware maps 0 to 90 deg, but its calibration comment says the assembled arm actually reaches about 75 deg |
 | Shoulder left/right | 5 to 40 deg | Potentiometer endpoints are documented as 5 and 40 joint degrees |
@@ -40,7 +48,7 @@ positive degrees always mean flexion.
 The imported CAD has zero shoulder elevation with the arm horizontal. Camera
 and IMU control uses the anatomical convention where zero flexion is arm-down,
 so live control applies `CAD shoulder Y = 90 deg - anatomical flexion` before
-the physical limit is enforced. Elbow zero is straight. Wrist zero is the
+the live simulation limit is enforced. Elbow zero is straight. Wrist zero is the
 neutral/reset command used by HT25; there is no unmeasured 70 deg mounting
 offset.
 

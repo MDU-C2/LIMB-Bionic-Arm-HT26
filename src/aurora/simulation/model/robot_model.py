@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+import math
 import os
 import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pybullet as p
+
+from aurora.simulation.dmp.table_settings import FOREARM_CM, UPPER_ARM_CM
 
 SIM_DIR = Path(__file__).resolve().parent
 RIGHT_ARM_JOINTS = (
@@ -27,8 +31,8 @@ LEFT_ARM_JOINTS = (
     "jLeftWrist_rotation",
 )
 LEFT_HAND_LINK = "left_hand"
-UPPER_ARM_LENGTH_M = 0.305
-FOREARM_LENGTH_M = 0.310
+UPPER_ARM_LENGTH_M = UPPER_ARM_CM / 100
+FOREARM_LENGTH_M = FOREARM_CM / 100
 RIGHT_GRIP_OFFSET_M = (0.105, 0.0, 0.0)
 LEFT_GRIP_OFFSET_M = (-0.105, 0.0, 0.0)
 
@@ -88,6 +92,52 @@ def load_left_arm(
             base_orientation,
             useFixedBase=True,
         )
+
+
+def load_lab_arm(
+    client=p,
+    base_position=(0.0, 0.0, 0.7),
+    base_orientation=(0.0, 0.0, 0.0, 1.0),
+    *,
+    v11=False,
+    free_rotation=False,
+):
+    """Scale visual and collision geometry together, preserving the reference URDF."""
+    source = SIM_DIR / "arm" / "left_arm.urdf"
+    root = ET.parse(source)
+    if free_rotation:
+        # Keep finger stops, motor effort and speed in the temporary keyboard model.
+        for name in LEFT_ARM_JOINTS:
+            joint = root.find(f"./joint[@name='{name}']")
+            joint.set("type", "continuous")
+            limit = joint.find("limit")
+            limit.attrib.pop("lower", None)
+            limit.attrib.pop("upper", None)
+    elif v11:
+        for name in ("jLeftShoulder_roty", "jLeftElbow_roty"):
+            root.find(f"./joint[@name='{name}']/limit").set("upper", str(math.pi / 2))
+    pivot = root.find("./joint[@name='jLeftShoulder_rotx']/origin")
+    shoulder_offset = abs(float(pivot.get("xyz").split()[0]))
+    for joint, link, span in (
+        ("jLeftElbow_roty", "left_upper_arm", UPPER_ARM_LENGTH_M - shoulder_offset),
+        ("jLeftWrist_rotation", "left_forearm", FOREARM_LENGTH_M),
+    ):
+        origin = root.find(f"./joint[@name='{joint}']/origin")
+        xyz = origin.get("xyz").split()
+        original = abs(float(xyz[0]))
+        length = math.sqrt(span**2 - sum(float(v)**2 for v in xyz[1:]))
+        xyz[0] = str(-length)
+        origin.set("xyz", " ".join(xyz))
+        for mesh in root.findall(f"./link[@name='{link}']//mesh"):
+            scale = mesh.get("scale").split()
+            scale[2] = str(float(scale[2]) * length / original)
+            mesh.set("scale", " ".join(scale))
+    # Bullet on Windows cannot resolve absolute mesh paths with non-ASCII characters.
+    # Retain the same relative arm/... paths as the unmodified URDF.
+    with TemporaryDirectory() as folder, model_directory():
+        temp = Path(folder) / "lab.urdf"
+        root.write(temp, encoding="utf-8")
+        return client.loadURDF(str(temp), base_position, base_orientation, useFixedBase=True)
 
 
 def link_name_index(body_id: int, client=p) -> dict[str, int]:

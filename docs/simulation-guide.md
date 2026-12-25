@@ -8,14 +8,16 @@ preview/physics selection and recorded replay.
 | Action | Keys |
 | --- | --- |
 | Shoulder up/down | W / S |
-| Shoulder left/right | A / D (A left, D right) |
+| Shoulder swing | A inward, D outward (relative to the torso) |
 | Upper-arm rotation | Q / E |
 | Elbow bend/extend | Up / Down |
 | Wrist rotation | Left / Right |
 | Close/open fingers | F / G |
 | Reach, grab, or release | Space |
 | Move toward the target | H |
-| Change camera | C or Tab |
+| Change camera | C or Tab to cycle, 1 / 2 / 3 to select |
+| Toggle target guide | T |
+| Precise movement | Hold Ctrl |
 | Show camera panels | P |
 | Show sensor display | I |
 | Advance live setup | K or L (live mode) |
@@ -37,18 +39,35 @@ retain their original reference.
 
 ## Scene and physics
 
-The table is centered on the torso's world-X centerline. The left shoulder is
-mounted outside the table's left edge, angled inward, so a forward lift beside
-the table clears it with either a straight or bent elbow. Lift before swinging
-over the tabletop. The cup starts on the left side of the table, to the right of
-the arm; the green disc marks its destination farther right. Grip, carry and
-release the cup using the existing controls. Reach assistance uses the mounted
-shoulder's coordinate frame. In physics mode, open the fingers and tilt or
-withdraw the hand when placing the cup so it can settle onto the table.
+Keyboard, sensor, recording replay and V11 cup transfer use the same
+[two-table lab layout](lab-layout.md). Face the robot. The cup starts on
+mark **2** on the right and moves to **3** on the left. The torso sits
+on the rear bench. Change the cup table in **Simulation** before launch.
 
+Keyboard reset starts at 28 degrees of shoulder swing. **D** swings outward
+and increases the displayed angle past 40 degrees. **A** swings inward.
+The five arm joints have no angular stops in manual keyboard control, in
+both direct preview and motor physics. These poses can exceed physical
+travel. Finger opening and closing stay bounded. The arm keys work in
+either window and keep the same direction when the camera turns.
+Releasing a key stops the command. Simulated motors may still be catching up.
+
+Hold **H** to line up beside the cup, then hold **F** to grip. Press
+**Space** to approach and grip automatically. **Space** or **G** cancels
+the approach or releases a held cup. The reach estimate only checks
+the target position. A side grip also needs space to turn the wrist and
+contact at the thumb and an opposing finger. From below
+the tabletop the arm turns outward, bends, then lifts past the edge.
+Keyboard commands check both the arm and the held cup against the bench,
+its supports and the cup table.
+If a move is blocked, reverse direction or press **R** to reset. Custom
+table positions can obstruct the assisted path. If the
+starting pose has less than 3 mm clearance, keyboard mode stops at launch.
+Increase **Shoulder to rear edge** or select **Reset lab** and relaunch.
+In physics mode, open the fingers and withdraw the hand after placement.
 
 The human arm selection does not change the robot model: control targets the
-left robot arm. Direct preview applies bounded commands. Motor physics uses
+left robot arm. Direct preview applies the requested pose immediately. Motor physics uses
 fixed timesteps, gravity, collision and actuator speed/force limits. See
 [joint limits](joint-limits.md), [motor settings](motor-settings.md) and
 [dynamics](simulation-dynamics.md). Table dimensions default to 60 x 60 cm;

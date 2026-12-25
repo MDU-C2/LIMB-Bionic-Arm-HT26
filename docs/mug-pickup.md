@@ -2,13 +2,11 @@
 
 ## Run the simulated transfer
 
-Choose **Robot → Show demos → Simulator demos → Cup transfer (V11)**. Christian’s V11 model supplies timing profiles. Inverse kinematics sets the reach and finger contact carries the cup. The arm starts down, moves the cup from the right circle (2) to the left (3), releases it and lowers again. Allow about 78 seconds at the default settings. Space pauses, R restarts and Q exits. Activity reports the phases and checks. The last result is in `outputs/v11/cup/result.json`. See [twin replay](arm-twin.md#dmp-preview-and-future-work).
+Choose **Robot → Show demos → Simulator demos → Cup transfer (V11)**. Christian’s V11 model supplies timing profiles. Inverse kinematics sets the reach and finger contact carries the cup. The arm starts down, moves the cup from the right circle (2) to the left (3), releases it and lowers again. Allow about 76 simulated seconds at the default settings. Space pauses, R restarts and Q exits. Activity reports the phases and checks. The last result is in `outputs/v11/cup/result.json`. See [twin replay](arm-twin.md#dmp-preview-and-future-work).
 
-The December lab layout uses two white tables. The robot bench is 76 cm high. The 60 × 60 cm cup table is 72 cm high with a 20 cm gap between tables at the default setting. The shoulder reference is 116 cm above the floor, 28 cm behind the rear edge and 17 cm inward from the right edge as seen facing the robot. Marks 2 and 3 are 30 cm apart. Their depth (29 cm from the rear) and the short guide lines are estimates from the photos.
+V11 shares the [two-table layout and arm measurements](lab-layout.md) with keyboard and live control. The model uses the existing [simulation meshes](../hardware/cad/README.md) with a 36 cm upper arm and 30 cm forearm. The recorded manual demonstrations establish direction and approximate poses. The controller still uses the existing learned profiles and simulated joints, including joints that could not be moved by hand during filming. No motor calibration is implied.
 
-V11 uses 34 cm shoulder-to-elbow and 30 cm elbow-to-wrist distances. The hand uses the existing [simulation meshes](../hardware/cad/README.md). The cylinder is 10 cm high and approximately 7 cm wide with an assumed mass of 100 g. The torso is visual only. The bench footprint, base yaw and grip settings are approximations. The recorded manual demonstrations establish direction and approximate poses. The controller still uses the existing learned profiles and simulated joints, including joints that could not be moved by hand during filming. No motor calibration is implied.
-
-Adjust the table in **Tools → DMP / manual joints → Run V11 DMP cup transfer** or the camera form. The advanced window repeats until Q. The direct demonstration is a separate baseline that can miss the cup.
+Adjust the table in **Simulation**, **Tools → DMP / manual joints → Run V11 DMP cup transfer** or the camera form. The advanced window repeats until Q. The direct demonstration is a separate baseline that can miss the cup.
 
 ## Camera preview
 
@@ -45,7 +43,11 @@ The in-memory bench replies immediately with synthetic boot, arrival, PWM and st
 
 ### Robustness and video
 
-**Run lab trials** uses the default 60 × 60 cm layout. The 45 standard simulations include a baseline, separate offset, diameter, mass, friction, table and joint tests, and 12 repeats with exact pickup coordinates. Each extra pair repeats identical random conditions with fixed and observed pickup XY. Height, joint errors and the other perturbations remain unknown to the planner. A trial fails on arm contact with either table. Placement error is meaningful only after a stable release.
+**Run lab trials** uses the default 60 × 60 cm layout. The 45 standard simulations include a baseline, separate offset, diameter, mass, friction, table and joint tests, and 12 repeats with exact pickup coordinates. Each extra pair repeats identical random conditions with fixed and observed pickup XY. The planner starts from the configured marks or the supplied pickup XY. It uses a simulated tabletop range reading and estimates joint offsets from 24 stationary samples during preparation. The test inputs for joint bias, mass, friction and diameter are withheld from the controller. A trial fails on arm contact with either table. Placement error is meaningful only after a stable release.
+
+During the approach the hand swings around the cup. A range measurement sets the height for both pickup and placement. The controller checks opposing finger contact before and after lift. If the cup is upright on the table and a side contact provides a nearby centre estimate, the hand can open, reposition and try once more. A second physics model checks clearance along the repositioning path. The original cup and contact history remain in the scene. The controller stops on a failed retry or sustained loss of grip during carry. Select a trial to see its retry or stop reason.
+
+These feedback signals are simulated. The physical steppers still use manual homing and taught limits. The V11 controller does not issue hardware commands.
 
 **Compare video** takes a local recording and start and end times in seconds. Optionally enter the first and last time the cup travels sideways. The film aligns these events manually with reach, transport and release. Separate time labels keep the original clocks visible. A human demonstration cannot establish robot tracking accuracy.
 

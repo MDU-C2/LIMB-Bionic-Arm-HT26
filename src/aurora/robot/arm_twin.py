@@ -52,27 +52,18 @@ class TwinDisplay:
     """Render two copies of the existing URDF in a single PyBullet viewer."""
 
     def __init__(self, p):
+        from aurora.simulation.dmp.lab_scene import add_torso
         from aurora.simulation.interactive.arm_control import AuroraArm, build_joint_index_map
-        from aurora.simulation.model.robot_model import SIM_DIR, load_left_arm
+        from aurora.simulation.model.robot_model import load_lab_arm
 
         self.p = p
         p.connect(p.GUI)
         try:
             arm_orientation = p.getQuaternionFromEuler((0, 0, pi))
-            torso_orientation = p.getQuaternionFromEuler((0, 0, -pi / 2))
-            torso_visual = p.createVisualShape(
-                p.GEOM_MESH, fileName=str(SIM_DIR / "arm" / "limb1_torso.stl"),
-                meshScale=(0.001, 0.001, 0.001), rgbaColor=(0.42, 0.46, 0.52, 1),
-            )
             self.bodies = []
             for shoulder_x in (-0.30, 0.50):
-                # LIMB1 attaches its left shoulder 143 mm across and 298 mm up.
-                p.createMultiBody(
-                    baseMass=0, baseVisualShapeIndex=torso_visual,
-                    basePosition=(shoulder_x - 0.143, 0, 0.75 - 0.298),
-                    baseOrientation=torso_orientation,
-                )
-                body = load_left_arm(p, (shoulder_x, 0, 0.75), arm_orientation)
+                add_torso((shoulder_x, 0, .75), facing=-1)
+                body = load_lab_arm(p, (shoulder_x, 0, 0.75), arm_orientation)
                 self.bodies.append((body, build_joint_index_map(body, p)))
             self.arm = AuroraArm()
             p.resetDebugVisualizerCamera(1.7, 0, -12, (-0.04, -0.02, 0.60))

@@ -13,7 +13,7 @@ import pygame
 from aurora.sensors.fusion import anatomical_reference_angles
 from aurora.sensors.live_input import LiveSensorInput
 from aurora.sensors.replay_input import RecordedSensorInput
-from aurora.simulation.interactive.arm_control import get_angles_deg
+from aurora.simulation.interactive.arm_control import get_angles_deg, set_pose
 from aurora.simulation.interactive.dashboard import DashboardMixin
 from aurora.simulation.interactive.demo import DemoSequence
 from aurora.simulation.interactive.grasp_control import GraspMixin
@@ -93,9 +93,29 @@ class InteractiveSimulator(
     def update_control(self) -> None:
         if self.demo is not None and not self.demo.finished:
             self.demo.step(self)
-        else:
-            self.update_grasp()
-            self.update_arm()
+            return
+
+        previous = get_angles_deg(self.arm)
+        curl = self.arm.hand.curl
+        self.update_grasp()
+        self.update_arm()
+        assisted = self.h_reach_requested or self.auto_grasp_pending
+        if not assisted and self.args.control != "keyboard":
+            return
+        if not assisted:
+            self.reach_entry_index = None
+        if previous == get_angles_deg(self.arm) and curl == self.arm.hand.curl:
+            return
+        if self.table_move_blocked():
+            set_pose(self.arm, previous)
+            self.arm.hand.curl = curl
+            self.manual_motion.reset()
+            self.reach_entry_index = None
+            self.auto_grasp_pending = False
+            self.auto_grasp_phase = "reach"
+            self.h_contact_stop = self.h_reach_requested
+            self.notice_text = "Table clearance limit - reverse direction or reset (R)"
+            self.notice_until_ms = pygame.time.get_ticks() + 1800
 
     def initialize_task(self) -> None:
         """Initialize task state and optional telemetry files."""
@@ -109,6 +129,7 @@ class InteractiveSimulator(
         self.auto_grasp_phase = "reach"
         self.reach_entry_index = None
         self.h_contact_stop = False
+        self.h_reach_requested = False
         self.fingertip_force_n = {finger: 0.0 for finger in FINGER_JOINT_TOKENS}
         self.active_fingertips = set()
         self.hand_target_contact = False

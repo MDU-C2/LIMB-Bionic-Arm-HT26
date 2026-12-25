@@ -9,10 +9,13 @@ import os
 import pybullet as p
 import pybullet_data
 
+from aurora.simulation.dmp.lab_scene import CUP, ORANGE, STEEL, WHITE, build_lab
+from aurora.simulation.dmp.table_settings import tabletop
 from aurora.simulation.interactive.arm_control import (
     AuroraArm,
     ManualMotion,
     build_joint_index_map,
+    get_angles_rad,
     resolve_link_index,
     set_live_alignment_pose,
     set_lowered_pose,
@@ -22,6 +25,7 @@ from aurora.simulation.interactive.settings import (
     ARM_BASE_POSITION_M,
     ARM_BASE_YAW_DEG,
     CONTACT_STIFFNESS_N_PER_M,
+    CUP_START_CLEARANCE_M,
     FINGER_JOINT_TOKENS,
     GROUND_HEIGHT_M,
     OVERVIEW_CAMERA_DISTANCE_M,
@@ -30,9 +34,8 @@ from aurora.simulation.interactive.settings import (
     OVERVIEW_CAMERA_YAW_DEG,
     PHYSICS_SUBSTEPS,
     SIMULATION_FREQUENCY_HZ,
-    TABLE_CENTER_XY,
+    TABLE_CLEARANCE_M,
     TABLE_THICKNESS_M,
-    TABLE_TOP_HEIGHT_M,
     TARGET_HEIGHT_M,
     TARGET_NORMAL_MASS_KG,
     TARGET_RADIUS_M,
@@ -44,7 +47,7 @@ from aurora.simulation.model.robot_model import (
     LEFT_GRIP_OFFSET_M,
     LEFT_HAND_LINK,
     link_name_index,
-    load_left_arm,
+    load_lab_arm,
 )
 
 
@@ -53,6 +56,11 @@ class SceneMixin:
 
     def initialize_scene(self) -> None:
         """Create the PyBullet world and cup."""
+        radius = getattr(self.args, "target_radius_m", TARGET_RADIUS_M)
+        self.table = self.args.table
+        self.markers = getattr(self.args, "markers", None)
+        lo, hi, self.mark_centres = tabletop(self.table, self.markers, radius_m=radius)
+        self.table_bounds = ((*lo[:2], lo[2] - TABLE_THICKNESS_M), hi)
         simulator_dir = os.path.abspath(os.path.dirname(__file__))
         self.model_dir = os.path.abspath(os.path.join(simulator_dir, "..", "model"))
         urdf_path = os.path.join(self.model_dir, "arm", "left_arm.urdf")
@@ -89,31 +97,9 @@ class SceneMixin:
         self.ground_body = p.loadURDF("plane.urdf", [0, 0, GROUND_HEIGHT_M])
         self.initialize_table()
 
-        # Cup starts on the table's left, to the right of the left shoulder.
-        radius = getattr(self.args, "target_radius_m", TARGET_RADIUS_M)
-        margin = radius + 0.01
-        self.target_start_position = [
-            max(self.table_bounds[0][0] + margin, -0.20),
-            max(self.table_bounds[0][1] + margin, min(self.table_bounds[1][1] - margin, 0.60)),
-            TABLE_TOP_HEIGHT_M + TARGET_HEIGHT_M / 2 + 0.002,
-        ]
-        self.target_destination_position = [
-            min(self.table_bounds[1][0] - margin, 0.04),
-            max(self.table_bounds[0][1] + margin, min(self.table_bounds[1][1] - margin, 0.48)),
-            self.target_start_position[2],
-        ]
-        destination_visual = p.createVisualShape(
-            p.GEOM_CYLINDER,
-            radius=radius + 0.005,
-            length=0.001,
-            rgbaColor=[0.18, 0.65, 0.35, 0.65],
-        )
-        # A visual landing marker must never obstruct the arm or falling cup.
-        self.destination_marker_body = p.createMultiBody(
-            baseMass=0,
-            baseVisualShapeIndex=destination_visual,
-            basePosition=[*self.target_destination_position[:2], TABLE_TOP_HEIGHT_M + 0.001],
-        )
+        start, destination = self.mark_centres
+        self.target_start_position = [*start[:2], start[2] + CUP_START_CLEARANCE_M]
+        self.target_destination_position = list(destination)
         self.target_start_orientation = p.getQuaternionFromEuler([0, 0, 0])
         cup_collision_shape = p.createCollisionShape(
             shapeType=p.GEOM_CYLINDER,
@@ -124,7 +110,7 @@ class SceneMixin:
             shapeType=p.GEOM_CYLINDER,
             radius=radius,
             length=TARGET_HEIGHT_M,
-            rgbaColor=[0.9, 0.12, 0.08, 1.0],
+            rgbaColor=CUP,
         )
         self.target_body = p.createMultiBody(
             baseMass=TARGET_NORMAL_MASS_KG,
@@ -134,19 +120,17 @@ class SceneMixin:
             baseOrientation=self.target_start_orientation,
         )
 
+        self.supports = build_lab(self, ARM_BASE_POSITION_M)
+
     def initialize_table(self) -> None:
         """Use measured tabletop dimensions rather than the large demo URDF."""
-        width = self.args.table_width_cm / 100
-        depth = self.args.table_depth_cm / 100
-        center_x, center_y = TABLE_CENTER_XY
-        self.table_bounds = (
-            (center_x - width / 2, center_y - depth / 2, TABLE_TOP_HEIGHT_M - TABLE_THICKNESS_M),
-            (center_x + width / 2, center_y + depth / 2, TABLE_TOP_HEIGHT_M),
-        )
+        (x0, y0, bottom), (x1, y1, top) = self.table_bounds
+        width, depth = x1 - x0, y1 - y0
+        center_x, center_y = (x0 + x1) / 2, (y0 + y1) / 2
         leg_half_width = 0.02
-        leg_height = getattr(self.args, "table_height_m", TABLE_TOP_HEIGHT_M - GROUND_HEIGHT_M) - TABLE_THICKNESS_M
+        leg_height = bottom - GROUND_HEIGHT_M
         sizes = [[width / 2, depth / 2, TABLE_THICKNESS_M / 2]]
-        centers = [[center_x, center_y, TABLE_TOP_HEIGHT_M - TABLE_THICKNESS_M / 2]]
+        centers = [[center_x, center_y, top - TABLE_THICKNESS_M / 2]]
         for x_sign in (-1, 1):
             for y_sign in (-1, 1):
                 sizes.append([leg_half_width, leg_half_width, leg_height / 2])
@@ -154,7 +138,7 @@ class SceneMixin:
                     [
                         center_x + x_sign * (width / 2 - leg_half_width),
                         center_y + y_sign * (depth / 2 - leg_half_width),
-                        TABLE_TOP_HEIGHT_M - TABLE_THICKNESS_M - leg_height / 2,
+                        top - TABLE_THICKNESS_M - leg_height / 2,
                     ]
                 )
         collision = p.createCollisionShapeArray(
@@ -166,7 +150,7 @@ class SceneMixin:
             shapeTypes=[p.GEOM_BOX] * len(sizes),
             halfExtents=sizes,
             visualFramePositions=centers,
-            rgbaColors=[[0.70, 0.54, 0.36, 1]] + [[0.22, 0.25, 0.29, 1]] * 4,
+            rgbaColors=[WHITE] + [STEEL] * 4,
         )
         self.table_body = p.createMultiBody(
             baseMass=0,
@@ -206,7 +190,10 @@ class SceneMixin:
             print("Attempting to load robot...")
             base_orientation = p.getQuaternionFromEuler([0, 0, math.radians(ARM_BASE_YAW_DEG)])
 
-            self.robot_body = load_left_arm(p, ARM_BASE_POSITION_M, base_orientation)
+            free_rotation = self.args.control == "keyboard"
+            self.robot_body = load_lab_arm(
+                p, ARM_BASE_POSITION_M, base_orientation, free_rotation=free_rotation
+            )
 
             print("\nRobot loaded successfully!")
 
@@ -243,14 +230,20 @@ class SceneMixin:
         # Controls and dashboard
         print("Initializing 'brain'...")
 
-        self.arm = AuroraArm()
+        self.arm = AuroraArm(free_rotation=free_rotation)
         if self.args.control == "camera-imu":
             set_live_alignment_pose(self.arm)
         else:
             set_lowered_pose(self.arm)
         self.manual_motion = ManualMotion()
         self.joint_indices = build_joint_index_map(self.robot_body, p)
+        p.changeVisualShape(self.robot_body, self.joint_indices["shoulder_x"], rgbaColor=ORANGE)
         sync_to_pybullet(self.arm, self.robot_body, self.joint_indices, client=p, use_motors=False)
+        if self.args.control == "keyboard" and self.table_clearance() < TABLE_CLEARANCE_M:
+            raise SystemExit(
+                "The cup table obstructs the keyboard starting pose. Increase Shoulder to rear "
+                "edge, adjust table height or choose Reset lab in Simulation."
+            )
         self.dynamics = ArmDynamics(
             self.robot_body,
             p,
@@ -298,6 +291,56 @@ class SceneMixin:
         self.hand_contact_link_indices = set(self.finger_contact_link_indices)
         if self.hand_link_index >= 0:
             self.hand_contact_link_indices.add(self.hand_link_index)
+
+    def table_clearance(self, body_id=None) -> float:
+        """Return the closest separation in metres, capped at the guard margin."""
+        if body_id is None:
+            body_id = self.robot_body
+        return min(
+            (
+                pt[8]
+                for body in (self.table_body, *self.supports)
+                for pt in p.getClosestPoints(body_id, body, TABLE_CLEARANCE_M)
+            ),
+            default=TABLE_CLEARANCE_M,
+        )
+
+    def held_cup_blocked(self) -> bool:
+        """Check the carried cup at the requested hand pose, preserving its dynamics."""
+        if self.grasp_transform is None:
+            return False
+        hand = p.getLinkState(self.robot_body, self.hand_link_index, computeForwardKinematics=True)
+        proposed = p.multiplyTransforms(hand[4], hand[5], *self.grasp_transform)
+        pose = p.getBasePositionAndOrientation(self.target_body)
+        velocity = p.getBaseVelocity(self.target_body)
+        previous = self.table_clearance(self.target_body)
+        try:
+            p.resetBasePositionAndOrientation(self.target_body, *proposed)
+            clearance = self.table_clearance(self.target_body)
+        finally:
+            p.resetBasePositionAndOrientation(self.target_body, *pose)
+            p.resetBaseVelocity(self.target_body, *velocity)
+        # Allow placement at the surface and retreat from existing solver overlap.
+        return clearance < 0 and clearance <= previous
+
+    def table_move_blocked(self) -> bool:
+        """Check the next command against both tables without advancing physics."""
+        # A kinematic reset bypasses the contact solver. Probe the proposed pose
+        # and restore joint velocities as well, so motor mode can track normally.
+        targets = get_angles_rad(self.arm)
+        indices = [self.joint_indices[name] for name in targets]
+        states = p.getJointStates(self.robot_body, indices)
+        try:
+            for index, value in zip(indices, targets.values(), strict=True):
+                p.resetJointState(self.robot_body, index, value)
+            candidate = self.table_clearance()
+            if self.held_cup_blocked():
+                return True
+        finally:
+            for index, state in zip(indices, states, strict=True):
+                p.resetJointState(self.robot_body, index, state[0], state[1])
+        # Permit a retreat if a custom layout or a previous pose is already tight.
+        return candidate < TABLE_CLEARANCE_M and candidate <= self.table_clearance()
 
     def set_target_robot_collision(self, enabled: bool) -> None:
         """A constrained payload should not collide with the hand carrying it."""

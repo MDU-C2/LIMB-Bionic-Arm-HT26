@@ -24,8 +24,38 @@ from aurora.sensors.live_input import LiveFusionSnapshot
 from aurora.simulation.interactive.arm_control import get_angles_deg
 from aurora.simulation.interactive.live_setup import LiveSetup
 from aurora.simulation.interactive.runtime import InteractiveSimulator
-from aurora.simulation.interactive.settings import LEFT_ARM_LIMITS_DEG, parse_args
+from aurora.simulation.interactive.settings import (
+    LEFT_ARM_LIMITS_DEG,
+    TABLETOP_ENTRY_POSES_DEG,
+    parse_args,
+)
 from aurora.simulation.model.joint_limits import FINGER_LIMITS_DEG, finger_joint_angles_rad
+
+
+class KeyboardLayoutTests(unittest.TestCase):
+    def test_camera_scene_keeps_reference_joint_stops(self):
+        from aurora.simulation.interactive.arm_control import set_shoulder
+
+        simulator = InteractiveSimulator(parse_args(["--control", "camera-imu"]))
+        simulator.args.headless = True
+        self.addCleanup(simulator.close)
+        with redirect_stdout(io.StringIO()):
+            simulator.initialize_scene()
+            simulator.initialize_arm()
+        set_shoulder(simulator.arm, z=-65)
+        self.assertEqual(simulator.arm.shoulder.angle_z, -40)
+        for name in LEFT_ARM_LIMITS_DEG:
+            info = p.getJointInfo(simulator.robot_body, simulator.joint_indices[name])
+            self.assertLess(info[8], info[9], name)
+
+    def test_table_blocking_keyboard_start_is_rejected(self):
+        simulator = InteractiveSimulator(parse_args(["--table-gap-cm", "14"]))
+        simulator.args.headless = True
+        self.addCleanup(simulator.close)
+        with redirect_stdout(io.StringIO()):
+            simulator.initialize_scene()
+            with self.assertRaisesRegex(SystemExit, "Reset lab"):
+                simulator.initialize_arm()
 
 
 class InteractiveRuntimeTests(unittest.TestCase):
@@ -59,6 +89,21 @@ class InteractiveRuntimeTests(unittest.TestCase):
         self.simulator.torque_graph = Mock()
         self.simulator.joint_names_map = {name: name for name in LEFT_ARM_LIMITS_DEG}
         self.frame()
+
+    def test_keyboard_lab_has_two_tables_torso_and_measured_chain(self):
+        from math import dist
+
+        s = self.simulator
+        self.assertTrue(p.getVisualShapeData(s.torso_body))
+        self.assertFalse(p.getCollisionShapeData(s.torso_body, -1))
+        self.assertAlmostEqual(p.getAABB(s.supports[0])[1][2], .76)
+        self.assertAlmostEqual(p.getAABB(s.table_body)[1][2], .72)
+        self.assertAlmostEqual(s.table_bounds[0][1] - p.getAABB(s.supports[0])[1][1], .20)
+        self.assertAlmostEqual(dist(*s.mark_centres), .30)
+        shoulder, elbow, wrist = [p.getLinkState(s.robot_body, i)[4] for i in (2, 4, 5)]
+        self.assertAlmostEqual(shoulder[2], 1.16, places=5)
+        self.assertAlmostEqual(dist(shoulder, elbow), .36, places=5)
+        self.assertAlmostEqual(dist(elbow, wrist), .30, places=5)
 
     def frame(self, held_keys=()):
         simulator = self.simulator
@@ -190,11 +235,10 @@ class InteractiveRuntimeTests(unittest.TestCase):
         self.assertFalse(simulator.live_feedback_active)
         self.assertEqual(simulator.live_setup.stage, "align")
 
-    def test_table_dimensions_cup_and_lowered_pose_clear_the_lift_path(self):
-        from aurora.simulation.interactive.arm_control import set_shoulder, sync_to_pybullet
+    def test_cup_and_lowered_pose_reset_on_the_lab_table(self):
+        from aurora.simulation.interactive.arm_control import set_shoulder
         from aurora.simulation.interactive.settings import (
-            LOWERED_POSE_DEG,
-            TABLE_TOP_HEIGHT_M,
+            KEYBOARD_REST_DEG,
             TARGET_HEIGHT_M,
         )
 
@@ -206,26 +250,16 @@ class InteractiveRuntimeTests(unittest.TestCase):
         self.assertAlmostEqual(tabletop_shape[3][0], 0.60)
         self.assertAlmostEqual(tabletop_shape[3][1], 0.60)
         self.assertAlmostEqual(
-            simulator.target_start_position[2] - TARGET_HEIGHT_M / 2, TABLE_TOP_HEIGHT_M + 0.002
+            simulator.target_start_position[2] - TARGET_HEIGHT_M / 2, 0.72 + 0.002
         )
-        self.assertEqual(get_angles_deg(simulator.arm), LOWERED_POSE_DEG)
-        initial_height = simulator.hand_position[2]
-        for angle in range(75, 44, -1):
-            set_shoulder(simulator.arm, y=angle)
-            sync_to_pybullet(
-                simulator.arm,
-                simulator.robot_body,
-                simulator.joint_indices,
-                client=p,
-                use_motors=False,
-            )
-            p.performCollisionDetection()
-            self.assertFalse(p.getClosestPoints(simulator.robot_body, simulator.table_body, -0.001))
-            self.assertFalse(p.getClosestPoints(simulator.robot_body, simulator.ground_body, -0.001))
-        self.assertGreater(simulator.dynamics.end_effector_state()["position_m"][2], initial_height)
+        self.assertEqual(get_angles_deg(simulator.arm), KEYBOARD_REST_DEG)
+        self.assertAlmostEqual(upper[2], .72)
+        self.assertFalse(p.getClosestPoints(simulator.robot_body, simulator.table_body, 0))
+        set_shoulder(simulator.arm, y=74)
+        self.frame()
         pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_r))
         self.frame()
-        self.assertEqual(get_angles_deg(simulator.arm), LOWERED_POSE_DEG)
+        self.assertEqual(get_angles_deg(simulator.arm), KEYBOARD_REST_DEG)
 
     def test_live_reset_keeps_the_tabletop_alignment_pose(self):
         from aurora.simulation.interactive.settings import LIVE_ALIGNMENT_POSE_DEG
@@ -349,55 +383,217 @@ class InteractiveRuntimeTests(unittest.TestCase):
                     self.assertGreaterEqual(angle, info[8])
                     self.assertLessEqual(angle, info[9])
 
-    def test_left_shoulder_cup_and_destination_follow_the_torso_centerline(self):
+    def test_shoulder_and_marks_follow_lab_edge_offsets(self):
         from aurora.simulation.interactive.kinematics import is_reachable
         from aurora.simulation.interactive.settings import TARGET_RADIUS_M
 
         simulator = self.simulator
         lower, upper = simulator.table_bounds
-        self.assertAlmostEqual((lower[0] + upper[0]) / 2, 0)
-        self.assertLess(simulator.robot_position[0], lower[0])
-        self.assertLess(simulator.robot_position[0], simulator.target_start_position[0])
-        self.assertLess(simulator.target_start_position[0], 0)
-        self.assertGreater(simulator.target_destination_position[0], 0)
+        self.assertAlmostEqual(simulator.robot_position[0] - lower[0], .17)
+        self.assertAlmostEqual(lower[1] - simulator.robot_position[1], .28)
+        self.assertAlmostEqual(simulator.robot_position[2], 1.16)
+        self.assertAlmostEqual(TARGET_RADIUS_M, .035)
+        self.assertAlmostEqual(simulator.target_start_position[0] - lower[0], .15)
+        self.assertAlmostEqual(upper[0] - simulator.target_destination_position[0], .15)
         for position in (simulator.target_start_position, simulator.target_destination_position):
             for axis in (0, 1):
                 self.assertGreater(position[axis] - TARGET_RADIUS_M, lower[axis])
                 self.assertLess(position[axis] + TARGET_RADIUS_M, upper[axis])
         self.assertFalse(p.getClosestPoints(simulator.robot_body, simulator.target_body, -0.001))
         self.assertEqual(p.getCollisionShapeData(simulator.destination_marker_body, -1), ())
-        # The world-space cup is right of the shoulder, while its mounted-frame
+        # The cup is on mark 2. Its mounted-frame
         # azimuth must still fit the negative-Z joint range.
         self.assertLess(simulator.target_relative_position[0], 0)
         self.assertTrue(is_reachable(simulator.target_relative_position)[0])
 
-    def test_forward_lift_from_lowered_arm_clears_table_with_straight_or_bent_elbow(self):
-        from aurora.simulation.interactive.arm_control import (
-            set_elbow,
-            set_shoulder,
-            sync_to_pybullet,
-        )
+    def check_clearance(self):
+        sim = self.simulator
+        for body in (sim.table_body, *sim.supports):
+            self.assertFalse(p.getClosestPoints(sim.robot_body, body, 0))
 
+    def space_from_manual_pose(self):
+        sim = self.simulator
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+        saw_entry = False
+        for _ in range(1000):
+            previous = sim.arm.shoulder.angle_z
+            self.frame()
+            self.assertLess(abs(sim.arm.shoulder.angle_z - previous), 1.0)
+            self.check_clearance()
+            saw_entry |= sim.reach_entry_index is not None
+            if not sim.auto_grasp_pending:
+                break
+        self.assertTrue(saw_entry)
+        self.assertIsNotNone(sim.grasp_transform, sim.notice_text)
+        self.assertIn("thumb", sim.active_fingertips)
+        self.assertGreaterEqual(len(sim.active_fingertips), 2)
+
+    def test_d_moves_outward_then_space_goes_around_the_table(self):
+        sim = self.simulator
+        initial_x = sim.hand_position[0]
+        for _ in range(50):
+            self.frame((pygame.K_d,))
+            self.check_clearance()
+        self.assertLess(sim.hand_position[0], initial_x - .01)
+        self.assertGreater(sim.hardware_angles_deg["shoulder_z"], 31)
+        for _ in range(90):
+            self.frame((pygame.K_d,))
+            self.check_clearance()
+        self.assertGreater(sim.hardware_angles_deg["shoulder_z"], 50)
+        self.space_from_manual_pose()
+
+    def test_space_keeps_equivalent_keyboard_turns(self):
+        from aurora.simulation.interactive.arm_control import set_pose
+
+        sim = self.simulator
+        initial = get_angles_deg(sim.arm)
+        turns = dict(zip(initial, (360, -360, 720, -720, 360), strict=True))
+        set_pose(sim.arm, {name: angle + turns[name] for name, angle in initial.items()})
+        self.frame()
+        self.space_from_manual_pose()
+        for name, angle in get_angles_deg(sim.arm).items():
+            self.assertLess(abs(angle - turns[name]), 180, name)
+
+    def test_space_retracts_from_old_five_degree_pose_before_bending(self):
+        from aurora.simulation.interactive.arm_control import set_shoulder
+
+        sim = self.simulator
+        # Reproduce the old saved pose that started inside the bench edge.
+        set_shoulder(sim.arm, z=-5)
+        self.frame()
+        bench = sim.supports[0]
+
+        def gap():
+            return min(pt[8] for pt in p.getClosestPoints(sim.robot_body, bench, .1))
+
+        previous = gap()
+        self.assertLess(previous, 0)
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE))
+        self.frame()
+        for _ in range(90):
+            self.frame()
+            self.assertFalse(p.getClosestPoints(sim.robot_body, sim.table_body, 0))
+            current = gap()
+            self.assertGreater(current, previous)
+            self.assertEqual(sim.arm.elbow.angle_x, 0)
+            if current > .003:
+                break
+            previous = current
+        self.assertGreater(current, .003)
+
+    def test_motor_mode_d_then_space_clears_both_tables(self):
+        self.simulator.dynamic_mode = True
+        for _ in range(140):
+            self.frame((pygame.K_d,))
+            self.check_clearance()
+        self.assertGreater(self.simulator.hardware_angles_deg["shoulder_z"], 50)
+        self.space_from_manual_pose()
+
+    def test_keyboard_arm_joints_pass_ht25_stops_and_hold_on_release(self):
+        sim = self.simulator
+        for key, name, frames in (
+            (pygame.K_d, "shoulder_z", 140),
+            (pygame.K_s, "shoulder_y", 32),
+            (pygame.K_e, "shoulder_x", 175),
+            (pygame.K_DOWN, "elbow_x", 35),
+            (pygame.K_RIGHT, "wrist_rotation", 100),
+            (pygame.K_LEFT, "wrist_rotation", 10),
+        ):
+            with self.subTest(name=name, key=key):
+                pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_r))
+                self.frame()
+                for _ in range(frames):
+                    self.frame((key,))
+                    self.check_clearance()
+                value = sim.measured_angles_deg[name]
+                self.assertNotEqual(value, LEFT_ARM_LIMITS_DEG[name].clamp(value))
+                self.frame()
+                self.assertAlmostEqual(sim.measured_angles_deg[name], value, places=4)
+
+    def test_keyboard_urdf_frees_only_arm_joints(self):
+        sim = self.simulator
+        for name, index in sim.joint_indices.items():
+            info = p.getJointInfo(sim.robot_body, index)
+            if name in LEFT_ARM_LIMITS_DEG:
+                self.assertGreater(info[8], info[9], name)  # Continuous joint
+            else:
+                self.assertLessEqual(info[8], info[9], name)
+
+    def test_custom_table_space_requires_opposing_contacts(self):
+        # A 1 cm wider table used to stop the hand 10 cm away and attach an untouched cup.
+        sim = self.simulator
+        sim.target_start_position[0] += .005
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_r))
+        self.frame()
+        self.space_from_manual_pose()
+
+    def test_lowering_a_held_cup_stops_at_the_table_and_can_reverse(self):
+        self.space_from_manual_pose()
+        sim = self.simulator
+        for _ in range(40):
+            self.frame((pygame.K_s,))
+            self.assertFalse(p.getClosestPoints(sim.target_body, sim.table_body, -0.0001))
+        self.assertIn("clearance", sim.notice_text)
+        for _ in range(40):
+            self.frame((pygame.K_w,))
+        self.assertGreater(sim.target_position[2], sim.target_start_position[2] + .02)
+
+    def test_inward_swing_stops_at_bench_then_space_clears_both_tables(self):
+        sim = self.simulator
+        for _ in range(170):
+            self.frame((pygame.K_a,))
+            self.check_clearance()
+        self.assertIn("clearance", sim.notice_text)
+        self.assertGreater(sim.hardware_angles_deg["shoulder_z"], 5)
+        self.assertLess(sim.hardware_angles_deg["shoulder_z"], 28)
+        self.space_from_manual_pose()
+
+    def test_scene_window_camera_guide_and_precision_keys(self):
+        sim = self.simulator
+        commands = {ord("3"): p.KEY_WAS_TRIGGERED, ord("t"): p.KEY_WAS_TRIGGERED,
+                    p.B3G_CONTROL: p.KEY_IS_DOWN, p.B3G_LEFT_ARROW: p.KEY_IS_DOWN}
+        with patch.object(p, "getKeyboardEvents", return_value=commands):
+            self.frame()
+        self.assertEqual(sim.camera_mode, "hand")
+        self.assertFalse(sim.hud_visible)
+        self.assertAlmostEqual(sim.arm.wrist.rotation, -25 * sim.loop_dt_s)
+
+    def test_open_key_cancels_assisted_grasp(self):
+        sim = self.simulator
+        sim.interact_requested = True
+        self.frame()
+        self.assertTrue(sim.auto_grasp_pending)
+        self.frame((pygame.K_g,))
+        self.assertFalse(sim.auto_grasp_pending)
+        self.assertIsNone(sim.reach_entry_index)
+        self.assertIsNone(sim.grasp_transform)
+
+    def test_pybullet_d_and_manual_lift_respect_table_clearance(self):
+        sim = self.simulator
+        with patch.object(p, "getKeyboardEvents", return_value={ord("d"): p.KEY_IS_DOWN}):
+            for _ in range(140):
+                self.frame()
+                self.check_clearance()
+        self.assertGreater(sim.hardware_angles_deg["shoulder_z"], 50)
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_r))
+        self.frame()
+        self.assertAlmostEqual(sim.hardware_angles_deg["shoulder_z"], 28)
+        for _ in range(160):
+            self.frame((pygame.K_w,))
+            self.check_clearance()
+        self.assertIn("clearance", sim.notice_text)
+
+    def test_guided_entry_clears_both_tables(self):
         simulator = self.simulator
-        for elbow in (0, 30, 60):
-            for shoulder in range(75, -1, -1):
-                with self.subTest(elbow=elbow, shoulder=shoulder):
-                    set_shoulder(simulator.arm, x=0, y=shoulder, z=-40)
-                    set_elbow(simulator.arm, x=elbow)
-                    sync_to_pybullet(
-                        simulator.arm,
-                        simulator.robot_body,
-                        simulator.joint_indices,
-                        client=p,
-                        use_motors=False,
-                    )
-                    self.assertFalse(
-                        p.getClosestPoints(
-                            simulator.robot_body,
-                            simulator.table_body,
-                            -0.001,
-                        )
-                    )
+        initial_height = simulator.hand_position[2]
+        for _ in range(1000):
+            self.frame((pygame.K_h,))
+            for body in [simulator.table_body, *simulator.supports]:
+                self.assertFalse(p.getClosestPoints(simulator.robot_body, body, -.001))
+            if simulator.h_contact_stop:
+                break
+        self.assertTrue(simulator.h_contact_stop)
+        self.assertGreater(simulator.hand_position[2], initial_height + .2)
 
     def test_cup_can_be_lifted_carried_right_and_released_on_table(self):
         import math
@@ -418,7 +614,7 @@ class InteractiveRuntimeTests(unittest.TestCase):
 
         current = (0, shoulder, azimuth, elbow)
         # Lift first, swing inward, then use upper-arm rotation to carry right.
-        for waypoint in ((0, 25, azimuth, elbow), (0, 25, -5, 40), (-30, 30, -5, 40)):
+        for waypoint in ((0, 25, azimuth, elbow), (0, 25, -5, 40), (-12, 45, -5, 40)):
             for step in range(1, 26):
                 angles = tuple(
                     start + (end - start) * step / 25
@@ -440,7 +636,6 @@ class InteractiveRuntimeTests(unittest.TestCase):
         for _ in range(120):
             self.frame()
         position, _ = p.getBasePositionAndOrientation(simulator.target_body)
-        self.assertGreater(position[0], 0)
         self.assertGreater(position[0], simulator.target_start_position[0] + 0.20)
         self.assertLess(math.dist(position[:2], simulator.target_destination_position[:2]), 0.04)
         self.assertTrue(p.getContactPoints(simulator.target_body, simulator.table_body))
@@ -450,22 +645,17 @@ class InteractiveRuntimeTests(unittest.TestCase):
         self.assertTrue(p.getContactPoints(simulator.robot_body, simulator.target_body))
 
     def test_motor_driven_raise_clears_the_60_cm_table(self):
-        from aurora.simulation.interactive.arm_control import set_elbow, set_shoulder
-
         simulator = self.simulator
         simulator.dynamic_mode = True
-        for _ in range(60):
-            self.frame()
         initial_height = simulator.hand_position[2]
-        set_shoulder(simulator.arm, y=45)
-        for _ in range(120):
-            self.frame()
-            self.assertFalse(p.getClosestPoints(simulator.robot_body, simulator.table_body, -0.001))
-        self.assertAlmostEqual(simulator.measured_angles_deg["shoulder_y"], 45, delta=0.1)
-        set_elbow(simulator.arm, x=40)
-        for _ in range(120):
-            self.frame()
-            self.assertFalse(p.getClosestPoints(simulator.robot_body, simulator.table_body, -0.001))
+        for _ in range(1000):
+            self.frame((pygame.K_h,))
+            for body in [simulator.table_body, *simulator.supports]:
+                self.assertFalse(p.getClosestPoints(simulator.robot_body, body, -0.001))
+            if simulator.reach_entry_index == len(TABLETOP_ENTRY_POSES_DEG):
+                break
+        self.assertEqual(simulator.reach_entry_index, len(TABLETOP_ENTRY_POSES_DEG))
+        self.assertAlmostEqual(simulator.measured_angles_deg["shoulder_y"], 45, delta=.5)
         self.assertGreater(simulator.hand_position[2], initial_height + 0.2)
 
     def test_motor_driven_approach_grasp_and_rightward_transfer_clear_table(self):
@@ -473,10 +663,14 @@ class InteractiveRuntimeTests(unittest.TestCase):
 
         simulator = self.simulator
         simulator.dynamic_mode = True
-        for _ in range(450):
+        for _ in range(1000):
             self.frame((pygame.K_h,))
             self.assertFalse(p.getClosestPoints(simulator.robot_body, simulator.table_body, -0.001))
-        self.frame((pygame.K_f,))
+        self.assertTrue(simulator.h_contact_stop)
+        for _ in range(40):
+            self.frame((pygame.K_f,))
+            if simulator.grasp_constraint is not None:
+                break
         self.assertIsNotNone(simulator.grasp_constraint)
         for waypoint in (
             (25, simulator.arm.shoulder.angle_z, simulator.arm.elbow.angle_x),
@@ -494,15 +688,22 @@ class InteractiveRuntimeTests(unittest.TestCase):
         for _ in range(180):
             self.frame((pygame.K_g,))
         position, _ = p.getBasePositionAndOrientation(simulator.target_body)
-        self.assertGreater(position[0], 0)
         self.assertGreater(position[0], simulator.target_start_position[0] + 0.20)
         self.assertTrue(p.getContactPoints(simulator.target_body, simulator.table_body))
 
     def test_manual_grasp_release_and_reset_restore_the_scene(self):
         simulator = self.simulator
-        near_hand = tuple(value + 0.01 for value in simulator.hand_position)
-        p.resetBasePositionAndOrientation(simulator.target_body, near_hand, (0, 0, 0, 1))
+        from aurora.simulation.interactive.arm_control import set_pose
+        from aurora.simulation.interactive.demo import CUP_SIDE_GRIP
+
+        set_pose(simulator.arm, dict(zip(get_angles_deg(simulator.arm), CUP_SIDE_GRIP, strict=True)))
+        self.frame()
         self.frame((pygame.K_f,))
+        self.assertIsNone(simulator.grasp_transform)
+        for _ in range(40):
+            self.frame((pygame.K_f,))
+            if simulator.grasp_transform is not None:
+                break
         self.assertIsNotNone(simulator.grasp_transform)
         self.assertIsNone(simulator.target_anchor_constraint)
         self.frame((pygame.K_g,))

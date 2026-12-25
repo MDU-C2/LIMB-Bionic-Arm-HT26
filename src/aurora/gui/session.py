@@ -12,6 +12,7 @@ from aurora.json_utils import write_json
 from aurora.paths import REPOSITORY_ROOT
 from aurora.recording.cup_protocol import TRIAL_SECONDS
 from aurora.sensors.settings import DEFAULT_BLE_DEVICE_NAME, DEFAULT_GRIP_SOURCE
+from aurora.simulation.dmp.table_settings import DIMENSIONS
 
 # Existing view attributes are aliases to these variables, never separate copies.
 FIELDS = {
@@ -38,8 +39,7 @@ FIELDS = {
     "fusion_grip_source": DEFAULT_GRIP_SOURCE.upper(),
     "fusion_shoulder_twist_axis": "y",
     "fusion_wrist_twist_axis": "y",
-    "table_width_cm": "60",
-    "table_depth_cm": "60",
+    **{f"table_{key}_cm": str(dim.default) for key, dim in DIMENSIONS.items()},
 }
 CHOICES = {
     "recording_camera_side": ("left", "right"),

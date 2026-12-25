@@ -9,6 +9,7 @@ illustrated calibration, recording/control and review/process/export.
 See [architecture](architecture.md) for maintained code boundaries.
 
 - [Setup](../scripts/README.md): install and start the app.
+- [Lab layout](lab-layout.md) and [dimension drawing](lab-layout.svg): tables, arm and cup marks.
 - [Physical LIMB arm](orin.md): offline Orin kit, local CAN, ESP32 flashing and bench checks.
 - [Troubleshooting](troubleshooting-guide.md): connection, calibration and live simulation problems.
 - [Recording](recording-guide.md): saved formats, reference provenance and completeness.

@@ -153,7 +153,10 @@ class CupMarker:
     def __init__(self, p, shoulder):
         self.p = p
         self.shoulder = np.asarray(shoulder)
-        self.visual = p.createVisualShape(p.GEOM_CYLINDER, radius=.037, length=.10,
+        from aurora.simulation.dmp.table_settings import CUP_DIAMETER_CM, CUP_HEIGHT_CM
+
+        self.visual = p.createVisualShape(p.GEOM_CYLINDER, radius=CUP_DIAMETER_CM / 200,
+                                          length=CUP_HEIGHT_CM / 100,
                                           rgbaColor=(.12, .62, .96, 1))
         self.body = None
 

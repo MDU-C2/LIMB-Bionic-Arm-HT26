@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from aurora.simulation.dmp.table_settings import DEFAULT_TABLE, LAB_GEOMETRY
 from aurora.simulation.dmp.v11_trials import Case, run_case, sweep
 
 
@@ -46,6 +47,9 @@ def main() -> int:
         "packages": {name: version(name) for name in ("numpy", "scipy", "pybullet", "matplotlib")},
         "v11": {"extra": 28, "seed": 11, "workers": args.workers} if args.full else "nominal",
         "fusion": "synthetic",
+        "v11_controller": "range, simulated joint readback, grip checks and one tactile retry",
+        "table_cm": DEFAULT_TABLE,
+        "lab_geometry": LAB_GEOMETRY,
     }
     (out / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
     subprocess.run(
@@ -67,6 +71,8 @@ def main() -> int:
         nominal_passed = "nominal" not in summary["failed"]
     else:
         row = run_case(Case("nominal"))
+        row["table_height_offset_cm"] = row.pop("table_cm")
+        row.update(table_cm=DEFAULT_TABLE, lab_geometry=LAB_GEOMETRY)
         (out / "nominal.json").write_text(json.dumps(row, indent=2), encoding="utf-8")
         nominal_passed = row["passed"]
     print("Nominal V11:", "PASS" if nominal_passed else "FAIL")

@@ -42,8 +42,9 @@ class Rollout:
         if path == V11:
             if not path.is_file():
                 raise ValueError("Run Cup transfer (V11) successfully first.")
-            with np.load(path, allow_pickle=False) as data:
-                trace = data["trajectory"]
+            from aurora.robot.v11_check import read_trace
+
+            trace = read_trace(path)["trajectory"]
             if trace.ndim != 2 or trace.shape[1] != 7 or not np.isfinite(trace).all():
                 raise ValueError("Invalid V11 replay.")
             self.time = trace[:, 0]

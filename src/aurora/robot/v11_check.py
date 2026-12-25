@@ -28,6 +28,7 @@ from aurora.robot.can_protocol import (
 from aurora.robot.mug_rehearsal import rehearse
 from aurora.robot.mug_transfer import FINGERS, GRIP_STAGES, STAGES, load_plan
 from aurora.robot.taught_limits import load_profile, servo_angle_bounds, validate_range
+from aurora.simulation.dmp.table_settings import LAB_GEOMETRY, tabletop
 from aurora.simulation.dmp.v11_trials import JOINT_ORDER, OUT
 from aurora.simulation.interactive.settings import LEFT_ARM_LIMITS_DEG
 
@@ -82,23 +83,53 @@ def calibration(path=None):
     return config
 
 
+def valid_phases(phases):
+    """Allow one recorded grip retry, only before lateral transport."""
+    if not len(phases):
+        return False
+    sequence = tuple(phases[np.r_[True, phases[1:] != phases[:-1]]])
+    hold = PHASES.index("hold")
+    return sequence == PHASES or any(
+        sequence == PHASES[:end] + ("reopen", "retarget") + PHASES[hold:]
+        for end in (hold + 1, hold + 2)
+    )
+
+
 def read_trace(path=PREVIEW):
     if not path.is_file():
         raise ValueError("Run the V11 simulation first.")
     content = path.read_bytes()
     result_file = path.with_name("result.json")
-    if result_file.is_file():
-        last = json.loads(result_file.read_text(encoding="utf-8"))
-        if not last.get("passed") or last.get("preview_sha256") != hashlib.sha256(content).hexdigest():
+    # Generated previews must travel with the successful result for that exact run.
+    # Standalone diagnostic traces can be audited without a replay manifest.
+    last = None
+    if path.name == PREVIEW.name or result_file.is_file():
+        try:
+            last = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError("Missing or unreadable V11 result. Simulate the lab setup again.") from exc
+        if (
+            not isinstance(last, dict)
+            or last.get("passed") is not True
+            or last.get("preview_sha256") != hashlib.sha256(content).hexdigest()
+        ):
             raise ValueError("Missing or mismatched successful run. Simulate the lab setup again.")
     with np.load(io.BytesIO(content), allow_pickle=False) as data:
         if not {"commands", "phases", "hz", "grip_rad", "trajectory", "cup", "fingers",
                 "table", "markers"} <= set(data.files):
             raise ValueError("Older preview. Run the V11 simulation again.")
         trace = {k: data[k] for k in data.files}
+    if not np.array_equal(trace.get("lab_geometry"), LAB_GEOMETRY):
+        raise ValueError("Lab dimensions changed or missing. Run the V11 simulation again.")
+    if last is not None and (
+        not np.array_equal(last.get("lab_geometry"), LAB_GEOMETRY)
+        or not np.array_equal(last.get("table_cm"), trace["table"])
+    ):
+        raise ValueError("V11 result and preview layouts differ. Simulate the lab setup again.")
+    tabletop(trace["table"], trace["markers"] if trace["markers"].size else None)
     q, phases = trace["commands"], trace["phases"]
     if (q.ndim != 2 or q.shape[1] != 6 or not len(q) or phases.shape != (len(q),)
-            or tuple(phases[np.r_[True, phases[1:] != phases[:-1]]]) != PHASES
+            or not valid_phases(phases)
             or trace["hz"].shape or trace["hz"] != 240
             or trace["grip_rad"].shape or not 0 < trace["grip_rad"] <= 1.5
             or not np.isfinite(q).all()):

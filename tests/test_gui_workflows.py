@@ -176,6 +176,10 @@ class NativeWorkflowTests(unittest.TestCase):
         )
         self.addCleanup(self.close_gui)
         self.directory = Path(self.temporary.name)
+        # Keep child logs and simulated recordings out of the operator's data.
+        log_root = patch("aurora.gui.process_manager.REPOSITORY_ROOT", self.directory)
+        log_root.start()
+        self.addCleanup(log_root.stop)
         self.trial = self.directory / "original trial"
         (self.trial / "ble").mkdir(parents=True)
         self.source = self.trial / "ble/emg.csv"
@@ -853,6 +857,7 @@ except KeyboardInterrupt:
 
     def test_keyboard_physics_settings_produce_telemetry_and_stop_cleanly(self):
         self.pump(lambda: self.gui.simulation_python is not None)
+        self.gui.recording_output.set(str(self.directory / "simulation output"))
         self.gui.dynamic_simulation.set(True)
         self.gui.save_simulation_torque.set(True)
         self.gui.save_simulation_telemetry.set(True)

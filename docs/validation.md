@@ -19,18 +19,24 @@ Check the printed path against the saved prefix. On macOS/Linux use `.aurora/env
 
 Each `check_offline.py` run creates a new `outputs/validation/<UTC timestamp>/`. Keep `settings.json` with its results. If `local_changes` is true, preserve the relevant changes too. A missing Git revision means the version could not be determined. A nonzero exit indicates an execution problem or failed nominal case. Stress cases can fail in a completed sweep. An interrupted sweep may leave `trials.pending.csv`. Use only a completed `trials.csv` with its matching `robustness.json`.
 
+Check `table_cm` (width, depth, height and gap in cm) and `lab_geometry` in `settings.json` and the matching `nominal.json` or `robustness.json` against the [layout](lab-layout.md) before comparing runs. The height change for a trial is `table_height_offset_cm` in new nominal results. In `trials.csv` and older nominal results, a scalar `table_cm` means that same height change. Keep earlier 34 cm simulations separate from the 36 cm model. Rerun a complete sweep before quoting success rates for the current model.
+
 ## Read the results
 
 **Nominal.** Inspect `nominal.json` or the `nominal` row of the full CSV. V11 evaluates at 240 Hz. It requires zero bench, preparation-table and arm-table contacts, no cup-table contact during carry, lift above 4 cm, opposing contact for more than 98% of the move, release, final XY error below 2 cm, final tilt below 5°, home error below 2 mm and joint bounds throughout. The exact gates live in `summarize` in `src/aurora/simulation/dmp/v11.py`. Check each failure before comparing errors. A dropped cup can travel far beyond the table.
 
 **Paired stress cases.** The 45 standard cases include one nominal, 12 cup offsets, 3 masses, 2 diameters, 3 friction settings, 2 table heights, 10 single-joint biases and 12 repeats with exact pickup XY. Another 28 random settings each run twice with seed 11. Compare the same cases across columns in the JSON summary. Each value is `[passed, total]`.
 
-| Conditions | Fixed path | Replanned with exact XY |
+| Conditions | Fixed initial mark | Exact initial XY |
 | --- | --- | --- |
 | Position only, ±1, ±2 or ±3 cm on either axis | `offset` | `observed` |
 | Position, diameter, mass, friction, table height and joint bias together | `mixed` | `observed_mixed` |
 
-The planner only receives the altered XY in the second column of results. This tests ideal localization. Real camera error is absent. The combined pass fraction depends on the selected challenges. Repeating the same seed checks reproducibility and adds no independent trials. Keep the older `artifacts/dmp_natural_motion_v11/` examples separate from the current lab layout.
+Only the exact XY group receives the altered cup centre at the start. Both groups can use tactile feedback after contact. The controller estimates XY from a hand contact point, its surface normal and the nominal radius. A retry stays within the same trial. The simulations use ideal joint readback, a vertical range probe, cup tilt, lift and contact signals. Camera noise, encoder noise and installation errors beyond the recorded perturbations are outside this comparison.
+
+The CSV records the number of retries, the trigger, any stop reason, estimated joint offsets in degrees and whether carry began. If carry never starts, the lift and opposition fields are zero and the trial fails. These zeros denote missing carry observations. Exclude stopped trials from return-accuracy summaries because the final wrist position is then a stopped pose. Count all trials in the success rate. Compare placement precision on matched successful trials and report the retry count separately.
+
+The controller can compensate a constant command offset measured away from the joint stops. This test does not model a lost step after calibration or validate encoder hardware. The combined pass fraction depends on the selected challenges. Repeating the same seed checks reproducibility and adds no independent trials. Keep the older `artifacts/dmp_natural_motion_v11/` examples separate from the current lab layout.
 
 **Sensor comparison.** See `fusion/comparison.json`, `estimates.csv` and `comparison.png`. A generated planar angle provides ground truth for 12 seconds at 100 Hz with a camera gap between 4 and 5 seconds. Compare RMSE, MAE and 95th-percentile absolute error on the same samples. See [fusion comparison](fusion-comparison.md) for measured data requirements.
 

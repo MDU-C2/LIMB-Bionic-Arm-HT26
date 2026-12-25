@@ -27,7 +27,8 @@ def simulate(cancel):
         PREVIEW.parent.mkdir(parents=True, exist_ok=True)
         v11.save_result(PREVIEW.parent, result, False)
         if not result["passed"]:
-            raise ValueError("Simulation failed. Previous successful replay retained.")
+            reason = result.get("stop_reason") or "one or more checks failed"
+            raise ValueError(f"V11 stopped: {reason}. Replay unavailable.")
     finally:
         if v11.p.isConnected():
             v11.p.disconnect()
@@ -209,10 +210,18 @@ class Lab:
         self.button(row, "Run lab trials", self.run_trials)
         self.trial_summary = tk.StringVar()
         ttk.Label(tab, textvariable=self.trial_summary, wraplength=825).pack(anchor="w", pady=8)
-        self.trials = table(tab, {"Case": 190, "Result": 85, "Lift (cm)": 92, "Peak tilt": 98,
-                                   "Error (cm)": 100, "Contact steps": 100, "Release": 92}, 13)
-        ttk.Label(tab, text="Observed runs use exact cup XY. All trials use the nominal lab layout. "
-                  "A dash means no stable release.", wraplength=825).pack(anchor="w")
+        self.trials = table(tab, {"Case": 158, "Result": 94, "Lift (cm)": 85, "Peak tilt": 88,
+                                   "Error (cm)": 90, "Contact steps": 100, "Release": 78, "Retry": 62}, 13)
+        ttk.Label(tab, text="Observed runs start with exact cup XY. The current controller uses simulated "
+                  "height, joint and grip feedback. Select a row for details.", wraplength=825).pack(anchor="w")
+        self.trial_detail = tk.StringVar()
+        ttk.Label(tab, textvariable=self.trial_detail, wraplength=825).pack(anchor="w")
+        self.trials.bind("<<TreeviewSelect>>", self.show_trial_detail)
+
+    def show_trial_detail(self, _event):
+        selected = self.trials.selection()
+        if selected:
+            self.trial_detail.set(self.trial_notes.get(selected[0], ""))
 
     def refresh_trials(self, _report=None):
         report = read_json(OUT / "robustness.json")
@@ -226,18 +235,28 @@ class Lab:
             if den:
                 text += f"     |     {label} {num}/{den}"
         self.trial_summary.set(text)
+        self.trial_detail.set("")
+        self.trial_notes = {}
         self.trials.delete(*self.trials.get_children())
         with (OUT / "trials.csv").open(newline="", encoding="utf-8") as file:
             for row in csv.DictReader(file):
                 passed = row["passed"] == "True"
                 released = row["released"] == "True"
-                self.trials.insert("", "end", tags=() if passed else ("warn",), values=(
+                item = self.trials.insert("", "end", tags=() if passed else ("warn",), values=(
                     row["name"], "Pass" if passed else "Fail",
                     f"{float(row['min_carry_height_cm']):.2f}" if released else "—",
                     f"{float(row['peak_tilt_deg']):.1f}",
                     f"{float(row['final_error_cm']):.2f}" if released else "—",
-                    row["arm_table_contact_steps"], "Yes" if released else "No",
+                    row["arm_table_contact_steps"], "Yes" if released else "No", row.get("retries", "-"),
                 ))
+                details = [row["name"]]
+                if row.get("retry_reason"):
+                    details.append("Retried after " + row["retry_reason"])
+                if row.get("stop_reason"):
+                    details.append("Stopped: " + row["stop_reason"])
+                else:
+                    details.append(f"Home error {float(row['home_error_mm']):.2f} mm")
+                self.trial_notes[item] = "   |   ".join(details)
 
     def run_trials(self):
         try:

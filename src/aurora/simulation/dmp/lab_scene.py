@@ -5,11 +5,24 @@ from math import cos, sin, tau
 
 import pybullet as p
 
-from aurora.simulation.model.robot_model import SIM_DIR
+from aurora.simulation.dmp.table_settings import (
+    BENCH_DEPTH_CM,
+    BENCH_HEIGHT_CM,
+    BENCH_OVERHANG_CM,
+    BENCH_SIDE_CM,
+    BENCH_WIDTH_CM,
+    GUIDE_INSETS_CM,
+    GUIDE_LENGTH_CM,
+    GUIDE_REAR_CM,
+    MARK_DIAMETER_CM,
+    TORSO_OVERHANG_CM,
+    TORSO_WIDTH_CM,
+)
+from aurora.simulation.model.robot_model import model_directory
 
-CAMERA = (1.83, 158, -28, [-0.12, 0.32, 0.79])
 ORANGE = (1, .32, .055, 1)
 STEEL = (.54, .58, .62, 1)
+CUP = (.97, .90, .74, 1)
 WHITE = (.98, .98, .96, 1)
 INK = (.15, .16, .18, 1)
 
@@ -32,9 +45,10 @@ def marker(x, y, z, number):
         sizes.append([length / 2, .0014, .0003])
         rotations.append(p.getQuaternionFromEuler([0, 0, angle]))
 
+    radius = MARK_DIAMETER_CM / 200
     for i in range(40):
         a = tau * i / 40
-        stroke(.040 * cos(a), .040 * sin(a), .007, a + tau / 4)
+        stroke(radius * cos(a), radius * sin(a), radius * tau / 36, a + tau / 4)
     for dy in (-.018, 0, .018):
         stroke(0, dy, .024, 0)
     stroke(-.012, -.009, .018, tau / 4)
@@ -47,36 +61,54 @@ def marker(x, y, z, number):
             visualFramePositions=centers[part], visualFrameOrientations=rotations[part],
             rgbaColors=[INK] * count,
         )
-        p.createMultiBody(baseVisualShapeIndex=visual, basePosition=[x, y, z + .0005])
+        body = p.createMultiBody(baseVisualShapeIndex=visual, basePosition=[x, y, z + .0005])
+    return body
 
 
 def build_lab(scene, shoulder):
     x, y, z = shoulder
     p.changeVisualShape(scene.ground_body, -1, textureUniqueId=-1, rgbaColor=(.34, .35, .37, 1))
-    p.changeVisualShape(scene.table_body, -1, rgbaColor=(.98, .98, .96, 1))
-    p.changeVisualShape(scene.target_body, -1, rgbaColor=(.97, .90, .74, 1))
-    p.removeBody(scene.destination_marker_body)
-    for number, center in enumerate((scene.target_start_position, scene.target_destination_position), 2):
-        marker(*center[:2], scene.table_bounds[1][2], number)
+    for number, center in enumerate(scene.mark_centres, 2):
+        ink = marker(*center[:2], scene.table_bounds[1][2], number)
+        if number == 3:
+            scene.destination_marker_body = ink
 
     # Short guide lines 1 and 4 near the robot, estimated from the overhead view.
     (_, rear, _), (_, _, top) = scene.table_bounds
     right = scene.table_bounds[0][0]
-    for dx in (.08, .25):
-        ink = p.createVisualShape(p.GEOM_BOX, halfExtents=(.001, .04, .0003), rgbaColor=INK)
-        p.createMultiBody(baseVisualShapeIndex=ink, basePosition=(right + dx, rear + .06, top + .0005))
+    for inset in GUIDE_INSETS_CM:
+        ink = p.createVisualShape(p.GEOM_BOX, halfExtents=(.001, GUIDE_LENGTH_CM / 200, .0003), rgbaColor=INK)
+        p.createMultiBody(baseVisualShapeIndex=ink, basePosition=(right + inset / 100, rear + GUIDE_REAR_CM / 100, top + .0005))
 
     # Keep the right-hand edge clear for the lowered arm.
-    supports = [box((x + .42, y - .16, z - .415), (.70, .48, .03), WHITE)]
-    for dx in (.105, .735):
-        for dy in (-.36, .04):
-            supports.append(box((x + dx, y + dy, .365), (.04, .04, .73), STEEL))
-    for dx in (.105, .275):
-        supports.append(box((x + dx, y, z - .328), (.028, .04, .144), STEEL))
-    torso = p.createVisualShape(
-        p.GEOM_MESH, fileName=str(SIM_DIR / "arm" / "limb1_torso.stl"),
-        meshScale=[.001] * 3, rgbaColor=ORANGE,
-    )
-    p.createMultiBody(baseVisualShapeIndex=torso, basePosition=(x + .19, y, z - .298),
-                      baseOrientation=p.getQuaternionFromEuler((0, 0, tau / 4)))
+    width, depth = BENCH_WIDTH_CM / 100, BENCH_DEPTH_CM / 100
+    edge = x + BENCH_SIDE_CM / 100
+    front = y + BENCH_OVERHANG_CM / 100
+    height = BENCH_HEIGHT_CM / 100
+    legs = height - .03
+    supports = [box((edge + width / 2, front - depth / 2, height - .015), (width, depth, .03), WHITE)]
+    for dx in (.035, width - .035):
+        for dy in (.04, depth - .04):
+            supports.append(box((edge + dx, front - dy, legs / 2), (.04, .04, legs), STEEL))
+    # LIMB1 STL spans 311 mm across, with the shoulder datum 298 mm up.
+    # Uprights extend to the broad lower plate around the central boss.
+    stand = z - .298 + .035 - height
+    for dx in (.025, TORSO_WIDTH_CM / 100 - .095):
+        supports.append(box((edge + dx, y, height + stand / 2), (.028, .04, stand), STEEL))
+    scene.torso_body = add_torso(shoulder)
     return supports
+
+
+def add_torso(shoulder, *, facing=1):
+    """Attach the same visual shell in the lab and mirrored comparison views."""
+    x, y, z = shoulder
+    offset = (BENCH_SIDE_CM + TORSO_WIDTH_CM / 2 - TORSO_OVERHANG_CM) / 100
+    with model_directory():
+        torso = p.createVisualShape(
+            p.GEOM_MESH, fileName="arm/limb1_torso.stl",
+            meshScale=[.001, TORSO_WIDTH_CM / 31100, .001], rgbaColor=ORANGE,
+        )
+    return p.createMultiBody(
+        baseVisualShapeIndex=torso, basePosition=(x + facing * offset, y, z - .298),
+        baseOrientation=p.getQuaternionFromEuler((0, 0, facing * tau / 4)),
+    )

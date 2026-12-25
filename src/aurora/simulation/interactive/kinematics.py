@@ -6,6 +6,12 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
+import numpy as np
+import pybullet as p
+from scipy.optimize import least_squares
+
+from aurora.simulation.dmp.table_settings import tabletop
+from aurora.simulation.interactive.settings import CUP_START_CLEARANCE_M
 from aurora.simulation.model.joint_limits import LEFT_ARM_LIMITS_DEG
 from aurora.simulation.model.robot_model import (
     FOREARM_LENGTH_M,
@@ -40,7 +46,7 @@ def _target_components(target: Sequence[float]) -> tuple[float, float, float]:
 
 
 def is_reachable(target: Sequence[float]) -> tuple[bool, str]:
-    """Check whether the target fits the real arm's joint limits."""
+    """Check whether the target fits the assisted approach model."""
     try:
         target_x, target_y, target_z = _target_components(target)
     except (TypeError, ValueError) as error:
@@ -120,3 +126,44 @@ def _planar_position(shoulder_deg: float, elbow_deg: float) -> tuple[float, floa
         UPPER_ARM_LENGTH_M * math.cos(shoulder) + LOWER_CHAIN_LENGTH_M * math.cos(lower),
         -UPPER_ARM_LENGTH_M * math.sin(shoulder) - LOWER_CHAIN_LENGTH_M * math.sin(lower),
     )
+
+
+def fit_side_approach(sim, approach):
+    """Translate the reference approach to the cup and preserve palm tilt."""
+    reference = np.array(tabletop()[2][0])
+    reference[2] += CUP_START_CLEARANCE_M
+    shift = np.asarray(sim.target_position) - reference
+    if np.linalg.norm(shift) < 0.0005:
+        return approach
+
+    names = ("shoulder_x", "shoulder_y", "shoulder_z", "elbow_x", "wrist_rotation")
+    indices = [sim.joint_indices[name] for name in names]
+    bounds = [[getattr(LEFT_ARM_LIMITS_DEG[name], end) for name in names]
+              for end in ("lower", "upper")]
+    saved = p.getJointStates(sim.robot_body, indices)
+
+    def hand(angles):
+        for index, value in zip(indices, angles, strict=True):
+            p.resetJointState(sim.robot_body, index, math.radians(value))
+        state = p.getLinkState(sim.robot_body, sim.hand_link_index, computeForwardKinematics=True)
+        return np.array(state[4]), np.array(p.getMatrixFromQuaternion(state[5])).reshape(3, 3)
+
+    def fit(seed):
+        origin, rotation = hand(seed)
+        local_cup = rotation.T @ (reference - origin)
+
+        def residual(angles):
+            pos, rot = hand(angles)
+            return np.r_[pos + rot @ local_cup - sim.target_position,
+                         0.2 * (rot[2] - rotation[2]), 0.00004 * (angles - seed)]
+
+        result = least_squares(residual, seed, bounds=bounds, diff_step=0.001, max_nfev=60)
+        if np.linalg.norm(result.fun[:3]) > 0.004:
+            raise ValueError("No side grip within 4 mm of the cup")
+        return tuple(result.x)
+
+    try:
+        return tuple(fit(seed) for seed in approach)
+    finally:
+        for index, state in zip(indices, saved, strict=True):
+            p.resetJointState(sim.robot_body, index, state[0], state[1])

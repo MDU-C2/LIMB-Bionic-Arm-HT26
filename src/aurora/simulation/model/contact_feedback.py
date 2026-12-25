@@ -15,19 +15,14 @@ def grasp_is_ready(
     capture_distance_m: float,
     min_fingertip_contacts: int,
 ) -> bool:
-    """Accept a close, curled hand even when mesh contact is intermittent.
-
-    PyBullet contact points are useful feedback, but the imported finger meshes
-    can miss a frame or touch the cup with a non-tip link. Proximity therefore
-    acts as a deterministic fallback for the assisted grasp.
-    """
+    """Require both proximity and fingertip contact before assisted attachment."""
     values = (curl, hand_target_distance_m, min_curl, capture_distance_m)
     if not all(math.isfinite(value) for value in values):
         raise ValueError("grasp values must be finite")
     if min_fingertip_contacts < 0 or fingertip_contacts < 0:
         raise ValueError("contact counts cannot be negative")
     return curl >= min_curl and (
-        fingertip_contacts >= min_fingertip_contacts or hand_target_distance_m <= capture_distance_m
+        fingertip_contacts >= min_fingertip_contacts and 0 <= hand_target_distance_m <= capture_distance_m
     )
 
 

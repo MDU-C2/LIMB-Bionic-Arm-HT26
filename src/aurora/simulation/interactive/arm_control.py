@@ -9,8 +9,8 @@ import pybullet as p
 
 from aurora.simulation.interactive.settings import (
     FINGER_JOINT_TOKENS,
+    KEYBOARD_REST_DEG,
     LIVE_ALIGNMENT_POSE_DEG,
-    LOWERED_POSE_DEG,
     SIMULATION_FREQUENCY_HZ,
 )
 from aurora.simulation.model.controller_params import (
@@ -71,7 +71,7 @@ def step_toward(
 
 
 class ManualMotion:
-    """Turn held keys into smooth, firmware-limited joint movement."""
+    """Apply the model speed and acceleration profile to held keys."""
 
     def __init__(self) -> None:
         self.velocity_deg_s = {name: 0.0 for name in LEFT_ARM_LIMITS_DEG}
@@ -90,7 +90,22 @@ class ManualMotion:
         speed_scale: float,
         elapsed_s: float | None = None,
     ) -> float:
+        """Bound fallback keyboard input in live control."""
         direction = int(bool(keys[positive_key])) - int(bool(keys[negative_key]))
+        delta = self.delta(direction, joint_name, speed_scale, elapsed_s)
+        next_angle = LEFT_ARM_LIMITS_DEG[joint_name].clamp(current_angle + delta)
+        if next_angle == current_angle:
+            self.velocity_deg_s[joint_name] = 0.0
+        return next_angle - current_angle
+
+    def delta(
+        self,
+        direction: int,
+        joint_name: str,
+        speed_scale: float,
+        elapsed_s: float | None = None,
+    ) -> float:
+        """Return relative motion without imposing an angular endpoint."""
         dt = 1.0 / SIMULATION_FREQUENCY_HZ if elapsed_s is None else elapsed_s
         dt = min(0.1, max(0.001, float(dt)))
         limit = LEFT_ARM_LIMITS_DEG[joint_name]
@@ -107,12 +122,8 @@ class ManualMotion:
                 acceleration_step,
             )
 
-        next_angle = limit.clamp(current_angle + current_velocity * dt)
-        if next_angle == current_angle and current_velocity != 0.0:
-            current_velocity = 0.0
-
         self.velocity_deg_s[joint_name] = current_velocity
-        return next_angle - current_angle
+        return current_velocity * dt
 
 
 class Shoulder:
@@ -120,15 +131,9 @@ class Shoulder:
 
     def __init__(self) -> None:
         """Initialize the shoulder in its neutral pose."""
-        x_limit = LEFT_ARM_LIMITS_DEG["shoulder_x"]
-        y_limit = LEFT_ARM_LIMITS_DEG["shoulder_y"]
-        z_limit = LEFT_ARM_LIMITS_DEG["shoulder_z"]
-        self.angle_x = x_limit.home
-        self.angle_y = y_limit.home
-        self.angle_z = z_limit.home
-        self.min_angle_x, self.max_angle_x = x_limit.lower, x_limit.upper
-        self.min_angle_y, self.max_angle_y = y_limit.lower, y_limit.upper
-        self.min_angle_z, self.max_angle_z = z_limit.lower, z_limit.upper
+        self.angle_x = LEFT_ARM_LIMITS_DEG["shoulder_x"].home
+        self.angle_y = LEFT_ARM_LIMITS_DEG["shoulder_y"].home
+        self.angle_z = LEFT_ARM_LIMITS_DEG["shoulder_z"].home
 
 
 class Elbow:
@@ -136,19 +141,14 @@ class Elbow:
 
     def __init__(self) -> None:
         """Initialize elbow flexion."""
-        x_limit = LEFT_ARM_LIMITS_DEG["elbow_x"]
-        self.angle_x = x_limit.home
-        self.min_angle_x, self.max_angle_x = x_limit.lower, x_limit.upper
+        self.angle_x = LEFT_ARM_LIMITS_DEG["elbow_x"].home
 
 
 class Wrist:
     """Command for the driven wrist rotation."""
 
     def __init__(self) -> None:
-        rotation_limit = LEFT_ARM_LIMITS_DEG["wrist_rotation"]
-        self.rotation = rotation_limit.home
-        self.min_rotation = rotation_limit.lower
-        self.max_rotation = rotation_limit.upper
+        self.rotation = LEFT_ARM_LIMITS_DEG["wrist_rotation"].home
 
 
 class Hand:
@@ -164,12 +164,16 @@ class Hand:
 class AuroraArm:
     """Operator-requested angles for the complete simulated arm."""
 
-    def __init__(self) -> None:
-        """Initialize every joint group in its neutral pose."""
+    def __init__(self, *, free_rotation: bool = False) -> None:
+        self.free_rotation = free_rotation
         self.shoulder = Shoulder()
         self.elbow = Elbow()
         self.wrist = Wrist()
         self.hand = Hand()
+
+    def command_angle(self, joint: str, target: float) -> float:
+        """Keep out-of-range keyboard poses intact during rollback and assisted entry."""
+        return target if self.free_rotation else LEFT_ARM_LIMITS_DEG[joint].clamp(target)
 
 
 def set_shoulder(
@@ -179,16 +183,16 @@ def set_shoulder(
     z: float | None = None,
     mode: str = "abs",
 ) -> None:
-    """Set or adjust shoulder angles while applying software limits."""
+    """Set or adjust shoulder angles."""
     if x is not None:
         target = (arm.shoulder.angle_x + x) if mode == "rel" else x
-        arm.shoulder.angle_x = clamp(target, arm.shoulder.min_angle_x, arm.shoulder.max_angle_x)
+        arm.shoulder.angle_x = arm.command_angle("shoulder_x", target)
     if y is not None:
         target = (arm.shoulder.angle_y + y) if mode == "rel" else y
-        arm.shoulder.angle_y = clamp(target, arm.shoulder.min_angle_y, arm.shoulder.max_angle_y)
+        arm.shoulder.angle_y = arm.command_angle("shoulder_y", target)
     if z is not None:
         target = (arm.shoulder.angle_z + z) if mode == "rel" else z
-        arm.shoulder.angle_z = clamp(target, arm.shoulder.min_angle_z, arm.shoulder.max_angle_z)
+        arm.shoulder.angle_z = arm.command_angle("shoulder_z", target)
 
 
 def set_elbow(
@@ -196,20 +200,16 @@ def set_elbow(
     x: float | None = None,
     mode: str = "abs",
 ) -> None:
-    """Set or adjust elbow flexion while applying software limits."""
+    """Set or adjust elbow flexion."""
     if x is not None:
         target = (arm.elbow.angle_x + x) if mode == "rel" else x
-        arm.elbow.angle_x = clamp(target, arm.elbow.min_angle_x, arm.elbow.max_angle_x)
+        arm.elbow.angle_x = arm.command_angle("elbow_x", target)
 
 
 def set_wrist(arm: AuroraArm, rotation: float, mode: str = "abs") -> None:
-    """Set or adjust wrist rotation while applying its physical limits."""
+    """Set or adjust wrist rotation."""
     target = (arm.wrist.rotation + rotation) if mode == "rel" else rotation
-    arm.wrist.rotation = clamp(
-        target,
-        arm.wrist.min_rotation,
-        arm.wrist.max_rotation,
-    )
+    arm.wrist.rotation = arm.command_angle("wrist_rotation", target)
 
 
 def set_pose(arm: AuroraArm, pose: dict[str, float]) -> None:
@@ -227,7 +227,7 @@ def set_pose(arm: AuroraArm, pose: dict[str, float]) -> None:
 
 def set_lowered_pose(arm: AuroraArm) -> None:
     """Place the fully lowered arm to the side of the table."""
-    set_pose(arm, LOWERED_POSE_DEG)
+    set_pose(arm, KEYBOARD_REST_DEG)
 
 
 def set_live_alignment_pose(arm: AuroraArm) -> None:

@@ -2,17 +2,20 @@
 
 ## Model
 
-The interactive scene loads `src/aurora/simulation/model/arm/left_arm.urdf`, an exact geometric mirror
-of the proven right-arm chain with the HT25 appearance. Direct preview uses
-`resetJointState`; Physics mode uses gravity and position motors.
+The interactive scene and V11 use `load_lab_arm` to adapt the mirrored HT25
+left-arm URDF to the [lab measurements](lab-layout.md). A temporary URDF
+scales the mesh and collision shapes along the links. The original left and
+right URDFs remain available for CAD inspection. Direct preview uses
+`resetJointState`. Physics mode uses gravity and position motors.
 
 The left URDF has **five driven arm joints**: shoulder Z and Y, upper-arm X
 rotation, elbow Y, and forearm/wrist X rotation, plus articulated fingers.
 Wrist bend and deviation are fixed. The [older HT25 simulation](https://github.com/MDU-C2/LIMB-HT25/tree/main/LIMB%20Simulation)
-described seven arm DOFs. `src/aurora/simulation/model/joint_limits.py` holds the current
-firmware-derived limits, which are also encoded in the URDFs. The nominal
-shoulder command is 0 to 90 degrees, but the firmware says the assembled
-mechanism achieves about 75 degrees, so 75 degrees is the simulation maximum.
+described seven arm DOFs. The reference URDFs and
+`src/aurora/simulation/model/joint_limits.py` retain the HT25 travel ranges.
+For keyboard control, the temporary URDF makes the five arm joints continuous
+so that motor physics and direct preview allow the same angular travel.
+Finger limits, motor speeds and effort settings remain in effect.
 See [Joint limits](joint-limits.md).
 
 The old BOM's seven arm motors are not the same as seven verified joints. It
@@ -25,10 +28,10 @@ HT25 [control-layer FK and Jacobian](https://github.com/MDU-C2/LIMB-HT25/blob/ma
 assume a different shoulder rotation order. The loaded URDF supplies FK and
 the Jacobian for `src/aurora/simulation/model/dynamics.py`.
 
-The left model uses 0.305 m upper arm, 0.310 m forearm, and a 0.105 m grip
-offset: about 0.720 m straight reach. The old 0.120 m hand estimate gives a
-different reach. The entire right-arm mechanism is reflected across world X,
-and the target and camera view are reflected with it.
+The lab model uses 0.360 m from shoulder to elbow and 0.300 m from elbow to
+wrist. Including the 0.105 m grip offset gives a nominal straight reach of
+0.765 m to the grip point. V11 extends shoulder lift and elbow travel to
+90 degrees in simulation. Live control and assisted reach targets keep the HT25 ranges.
 
 The imported `r_shoulder_base.stl` and `r_shoulder.stl` skins are mounted on
 the same shoulder-elevation stage, as one visual assembly. This preserves the
@@ -43,7 +46,7 @@ needed before using torque or payload results for hardware decisions.
 
 ## Modes and commands
 
-The GUI's **Control** tab has a **Motor physics** checkbox. In that mode,
+The GUI's **Simulation** tab has a **Motor physics** checkbox. In that mode,
 the target is held by a constraint and its mass affects the arm. The dashboard
 shows current PyBullet motor effort, a ten-second graph for all five arm
 motors, and estimated shoulder gravity torque. The graph is simulation output;
@@ -53,9 +56,19 @@ by the URDF effort and speed fields.
 
 In physics mode, live grip closes at the configured servo speed and requires
 contact on at least two of the five fingertip links. The direct live preview
-follows the bounded grip target without the motor speed limit. Keyboard F and
-Space retain their assisted proximity-based grasp. Securing a cup preserves its
-pose relative to the hand at that moment.
+follows the bounded grip target without the motor speed limit. Holding **F** assists a
+manual grip when the hand touches the cup or the thumb and an opposing
+fingertip are both within 3 mm. **Space** requires simulated contact at the
+thumb and at least one opposing fingertip. Both controls require the grip
+point to be within 10 cm of the cup centre.
+
+**H** and **Space** use the same side approach. When the cup moves or
+table dimensions change, the simulator fits the reference hand poses to
+the new cup centre within the assisted joint ranges. It rejects a fit with
+more than 4 mm of position error. The arm and a held cup are checked against
+the tables before applying the next keyboard pose. A secured cup keeps its
+pose relative to the hand in preview. Motor physics uses a joint constraint.
+
 The dashboard's fingertip values are virtual haptic signals: Physics mode uses
 normal contact force, while Direct mode estimates a signal from collision
 penetration. They are useful for control logic and visualization but are not

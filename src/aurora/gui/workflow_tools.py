@@ -18,7 +18,13 @@ from aurora.gui.project_tabs import (
     ROBOT_MONITOR_COMPATIBLE_TOOLS,
     ROBOT_MONITOR_KEY,
 )
-from aurora.gui.tool_catalog import LIVE_ROBOT_TOOLS, ORIN_HOST_TOOLS, TOOLS, arguments_for
+from aurora.gui.tool_catalog import (
+    LIVE_ROBOT_TOOLS,
+    ORIN_HOST_TOOLS,
+    TOOLS,
+    V11_TABLE,
+    arguments_for,
+)
 from aurora.paths import REPOSITORY_ROOT, RESOURCE_DIRECTORY
 from aurora.recording.common import STOP_COMMAND
 from aurora.robot.can_protocol import AXES
@@ -676,6 +682,9 @@ class WorkflowTools:
             "port": gui.recording_serial_port,
             "baud": gui.recording_serial_baud,
         }
+        for setting in V11_TABLE:
+            if setting in tool.settings:
+                shared[setting.key] = getattr(gui, f"table_{setting.key}_cm")
         for row, setting in enumerate(tool.settings):
             value = defaults.get(setting.key, setting.default)
             if (

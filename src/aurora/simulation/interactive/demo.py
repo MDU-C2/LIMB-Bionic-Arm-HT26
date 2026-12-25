@@ -13,19 +13,19 @@ from aurora.simulation.interactive.arm_control import (
     set_wrist,
 )
 from aurora.simulation.interactive.settings import (
-    LOWERED_POSE_DEG,
+    KEYBOARD_REST_DEG,
     MAX_GRASP_CURL,
     TABLETOP_ENTRY_POSES_DEG,
 )
 
 # Lift outside the table, bend the elbow, then line up with the task scene.
 TABLETOP_ENTRY = tuple(
-    (label, duration, (0, *pose, 0, 0))
+    (label, duration, (*pose, 0))
     for (label, duration), pose in zip(
         (
-            ("Lift beside the table", 0.9),
+            ("Turn outward", 0.9),
             ("Bend the elbow", 0.8),
-            ("Turn toward the table", 0.4),
+            ("Lift beside the table", 0.4),
             ("Ready at the table", 0.3),
         ),
         TABLETOP_ENTRY_POSES_DEG,
@@ -36,20 +36,23 @@ TABLETOP_ENTRY = tuple(
 
 # Joint angles for the default table and cup, in shoulder X/Y/Z, elbow, wrist order.
 # Align the palm vertically before moving sideways to the cup at mid-height.
-CUP_SIDE_GRIP = (9.6, 43.43, -21.14, 42.62, 82.86)
+CUP_SIDE_GRIP = (-4.145, 64.335, -39.9, 58.264, 83.123)
 CUP_GRIP_CURL = 0.82
-CUP_TRANSFER = (
-    ("Turn the wrist beside the cup", 1.2, (9.11, 40.13, -26.99, 45.12, 83.53, 0)),
-    ("Lower beside the cup", 0.65, (9.11, 45.13, -26.99, 45.12, 83.53, 0)),
+CUP_APPROACH = (
+    ("Turn the wrist beside the cup", 1.2, (4, 59, -39.9, 58, 80, 0)),
+    ("Lower beside the cup", 0.65, (3.90, 64.07, -39.9, 57.85, 79.58, 0)),
     ("Approach from the side", 0.8, (*CUP_SIDE_GRIP, 0)),
+)
+CUP_TRANSFER = (
+    *CUP_APPROACH,
     ("Wrap fingers around the cup", 0.65, (*CUP_SIDE_GRIP, CUP_GRIP_CURL)),
     ("Grip the cup", 0.25, True),
-    ("Lift upright", 0.8, (9.91, 37.85, -21.10, 40.77, 82.56, CUP_GRIP_CURL)),
-    ("Carry upright", 1.1, (-36.37, 33.71, -28.33, 44.78, 119.83, CUP_GRIP_CURL)),
-    ("Align over the marker", 0.9, (-39.5, 26.49, -13.4, 32.86, 124.70, CUP_GRIP_CURL)),
-    ("Lower onto the marker", 1.0, (-11.68, 33.10, -5.00, 28.18, 98.98, CUP_GRIP_CURL)),
+    ("Lift upright", 0.8, (-6.284, 55.563, -40, 54.779, 85.683, CUP_GRIP_CURL)),
+    ("Carry upright", 1.1, (-37.721, 47.971, -40, 50.088, 105.897, CUP_GRIP_CURL)),
+    ("Align over the marker", 0.9, (-46.815, 43.545, -27.856, 47.023, 113.428, CUP_GRIP_CURL)),
+    ("Lower onto the marker", 1.0, (8.245, 51.241, -5, 39.726, 75.147, CUP_GRIP_CURL)),
     ("Release", 0.6, False),
-    ("Retreat sideways", 0.8, (-11.84, 42.98, -13.11, 48.85, 97.76, 0)),
+    ("Retreat sideways", 0.8, (8.639, 57.613, -10.195, 49.278, 76.256, 0)),
     ("Check placement", 0.7, None),
 )
 
@@ -94,9 +97,8 @@ class DemoSequence:
                     ("Close the hand", 0.65, (0, 25, -5, 78, 45, MAX_GRASP_CURL)),
                     ("Open the hand", 0.65, (0, 25, -5, 78, 45, 0)),
                     ("Return to ready", 1.1, (0, 45, -35, 45, 0, 0)),
-                    ("Align beside the table", 0.4, (0, 45, -40, 40, 0, 0)),
-                    ("Straighten the elbow", 0.8, (0, 45, -40, 0, 0, 0)),
-                    ("Lower the arm", 0.9, (*LOWERED_POSE_DEG.values(), 0)),
+                    *(("Clear the table", .55, (*pose, 0)) for pose in reversed(TABLETOP_ENTRY_POSES_DEG[:-1])),
+                    ("Lower the arm", 0.9, (*KEYBOARD_REST_DEG.values(), 0)),
                 ]
             )
 

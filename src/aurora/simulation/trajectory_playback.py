@@ -28,7 +28,7 @@ from aurora.simulation.model.joint_limits import (
     finger_joint_angles_rad,
     shared_grip_step,
 )
-from aurora.simulation.model.robot_model import JOINT_MAPPING, joint_index, load_left_arm
+from aurora.simulation.model.robot_model import JOINT_MAPPING, joint_index, load_lab_arm
 
 EXAMPLE_PATH = RESOURCE_DIRECTORY / "examples" / "simulation" / "demo"
 
@@ -165,7 +165,7 @@ def main() -> None:
             ):
                 p.configureDebugVisualizer(preview, 0)
         p.setGravity(0, 0, 0)
-        robot = load_left_arm(
+        robot = load_lab_arm(
             p,
             base_position=(0, 0, 0),
             base_orientation=p.getQuaternionFromEuler((math.pi / 2, 0, math.pi / 2)),

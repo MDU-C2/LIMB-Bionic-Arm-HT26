@@ -1,6 +1,7 @@
 # Majd
 """Offline checks for joint conventions, calibration, feedback and video alignment."""
 
+import hashlib
 import json
 import struct
 import unittest
@@ -32,7 +33,7 @@ class OfflineTests(unittest.TestCase):
         self.trace = dict(commands=self.q, phases=self.phases, grip_rad=1.2, hz=240,
                           trajectory=np.column_stack([np.arange(n) / 60, self.q[::4]]),
                           cup=np.zeros((n, 7)), fingers=np.zeros((n, 13)), table=[60, 60, 72, 28],
-                          markers=[])
+                          markers=[], lab_geometry=checks.LAB_GEOMETRY)
 
     def test_signed_conversions_and_all_fingers(self):
         sim, targets = checks.convert(self.trace, self.config)
@@ -88,6 +89,9 @@ class OfflineTests(unittest.TestCase):
         np.savez(path, trajectory=self.trace["trajectory"])
         with self.assertRaises(ValueError):
             checks.read_trace(path)
+        np.savez(path, **{**self.trace, "lab_geometry": [34, 30]})
+        with self.assertRaisesRegex(ValueError, "Lab dimensions"):
+            checks.read_trace(path)
         self.q[2, 1] = np.nan
         np.savez(path, **self.trace)
         with self.assertRaises(ValueError):
@@ -130,6 +134,18 @@ class OfflineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             time_map(self.phases, 1, 5, (3, 5.1))
 
+    def test_replay_allows_one_pre_carry_retry_only(self):
+        phases = checks.PHASES
+        hold = phases.index("hold")
+        retry = ("reopen", "retarget")
+        for extra in (1, 2):
+            prefix = phases[:hold + extra]
+            self.assertTrue(checks.valid_phases(np.repeat(prefix + retry + phases[hold:], 3)))
+        for sequence in (phases[:hold] + retry + phases[hold:], phases + retry,
+                         phases[:hold + 3] + retry + phases[hold:],
+                         phases[:hold + 1] + retry + ("hold",) + retry + phases[hold:]):
+            self.assertFalse(checks.valid_phases(np.array(sequence)))
+
     def test_trials_are_paired_and_seeded(self):
         jobs = list(cases(3))
         self.assertEqual(len(jobs), 51)
@@ -151,6 +167,21 @@ class OfflineTests(unittest.TestCase):
         with self.assertRaises(InterruptedError):
             sweep(workers=1, cancel=stop, out=self.out)
         self.assertEqual(result.read_text(), "completed")
+
+    def test_generated_preview_requires_matching_result_and_layout(self):
+        path = self.out / "preview.npz"
+        np.savez(path, **self.trace)
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            checks.read_trace(path)
+        result = self.out / "result.json"
+        summary = dict(passed=True, preview_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                       table_cm=[60, 60, 72, 32], lab_geometry=checks.LAB_GEOMETRY)
+        result.write_text(json.dumps(summary))
+        with self.assertRaisesRegex(ValueError, "layouts differ"):
+            checks.read_trace(path)
+        summary["table_cm"] = self.trace["table"]
+        result.write_text(json.dumps(summary))
+        np.testing.assert_array_equal(checks.read_trace(path)["commands"], self.q)
 
     def test_stale_success_does_not_authorize_another_trace(self):
         path = self.out / "preview.npz"

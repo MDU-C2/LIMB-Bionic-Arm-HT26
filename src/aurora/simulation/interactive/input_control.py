@@ -27,6 +27,13 @@ from aurora.simulation.interactive.settings import (
     TARGET_NORMAL_MASS_KG,
 )
 
+BULLET_ARROWS = {
+    pygame.K_UP: p.B3G_UP_ARROW,
+    pygame.K_DOWN: p.B3G_DOWN_ARROW,
+    pygame.K_LEFT: p.B3G_LEFT_ARROW,
+    pygame.K_RIGHT: p.B3G_RIGHT_ARROW,
+}
+
 
 class InputMixin:
     """Read keyboard and live sensor commands."""
@@ -94,85 +101,80 @@ class InputMixin:
         calibrate_requested = False
         start_live_requested = False
         manual_requested = False
+        # Dispatch an action once even if focus switches windows during a key press.
+        self.bullet_events = p.getKeyboardEvents()
+        pressed = []
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 self.running = False
+            elif event.type == pygame.KEYDOWN:
+                pressed.append(event.key)
+        for char in " trbklc123pi\t\x1b":
+            if self.bullet_key_triggered(char):
+                pressed.append(ord(char))
 
-            if event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_t:
-                    self.hud_visible = not self.hud_visible
-                    self.notice_text = (
-                        "Target guide shown" if self.hud_visible else "Target guide hidden"
-                    )
-                    self.notice_until_ms = pygame.time.get_ticks() + 1800
+        for key in dict.fromkeys(pressed):
+            if key == pygame.K_ESCAPE:
+                self.running = False
+            if key == pygame.K_t:
+                self.hud_visible = not self.hud_visible
+                self.notice_text = (
+                    "Target guide shown" if self.hud_visible else "Target guide hidden"
+                )
+                self.notice_until_ms = pygame.time.get_ticks() + 1800
 
-                if event.key == pygame.K_SPACE:
-                    self.interact_requested = True
+            if key == pygame.K_SPACE:
+                self.interact_requested = True
 
-                if event.key == pygame.K_r:
-                    reset_requested = True
-                if event.key == pygame.K_b:
-                    manual_requested = True
+            if key == pygame.K_r:
+                reset_requested = True
+            if key == pygame.K_b:
+                manual_requested = True
 
-                if event.key == pygame.K_k and self.live_sensor_input is not None:
-                    calibrate_requested = True
+            if key == pygame.K_k and self.live_sensor_input is not None:
+                calibrate_requested = True
 
-                if event.key == pygame.K_l and self.live_sensor_input is not None:
-                    start_live_requested = True
+            if key == pygame.K_l and self.live_sensor_input is not None:
+                start_live_requested = True
 
-                if event.key in (pygame.K_c, pygame.K_TAB):
-                    camera_index = (CAMERA_MODES.index(self.camera_mode) + 1) % len(CAMERA_MODES)
-                    self.camera_mode = CAMERA_MODES[camera_index]
-                    self.camera_changed = True
-                    self.notice_text = f"Camera: {self.camera_mode}"
-                    self.notice_until_ms = pygame.time.get_ticks() + 1800
+            if key in (pygame.K_c, pygame.K_TAB):
+                camera_index = (CAMERA_MODES.index(self.camera_mode) + 1) % len(CAMERA_MODES)
+                self.camera_mode = CAMERA_MODES[camera_index]
+                self.camera_changed = True
+                self.notice_text = f"Camera: {self.camera_mode}"
+                self.notice_until_ms = pygame.time.get_ticks() + 1800
 
-                if event.key in (pygame.K_1, pygame.K_2, pygame.K_3):
-                    self.camera_mode = CAMERA_MODES[event.key - pygame.K_1]
-                    self.camera_changed = True
-                    self.notice_text = f"Camera: {self.camera_mode}"
-                    self.notice_until_ms = pygame.time.get_ticks() + 1800
+            if key in (pygame.K_1, pygame.K_2, pygame.K_3):
+                self.camera_mode = CAMERA_MODES[key - pygame.K_1]
+                self.camera_changed = True
+                self.notice_text = f"Camera: {self.camera_mode}"
+                self.notice_until_ms = pygame.time.get_ticks() + 1800
 
-                if event.key == pygame.K_p:
-                    self.preview_visible = not self.preview_visible
-                    p.configureDebugVisualizer(p.COV_ENABLE_GUI, int(self.preview_visible))
-                    for preview in (
-                        p.COV_ENABLE_RGB_BUFFER_PREVIEW,
-                        p.COV_ENABLE_DEPTH_BUFFER_PREVIEW,
-                        p.COV_ENABLE_SEGMENTATION_MARK_PREVIEW,
-                    ):
-                        p.configureDebugVisualizer(preview, int(self.preview_visible))
-                    self.notice_text = (
-                        "Camera previews shown"
-                        if self.preview_visible
-                        else "Camera previews hidden"
-                    )
-                    self.notice_until_ms = pygame.time.get_ticks() + 1800
+            if key == pygame.K_p:
+                self.preview_visible = not self.preview_visible
+                p.configureDebugVisualizer(p.COV_ENABLE_GUI, int(self.preview_visible))
+                for preview in (
+                    p.COV_ENABLE_RGB_BUFFER_PREVIEW,
+                    p.COV_ENABLE_DEPTH_BUFFER_PREVIEW,
+                    p.COV_ENABLE_SEGMENTATION_MARK_PREVIEW,
+                ):
+                    p.configureDebugVisualizer(preview, int(self.preview_visible))
+                self.notice_text = (
+                    "Camera previews shown"
+                    if self.preview_visible
+                    else "Camera previews hidden"
+                )
+                self.notice_until_ms = pygame.time.get_ticks() + 1800
 
-                if event.key == pygame.K_i:
-                    if self.sensor_window.state() == "withdrawn":
-                        self.sensor_window.deiconify()
-                        self.sensor_window.lift()
-                        self.notice_text = "Sensor dashboard shown"
-                    else:
-                        self.sensor_window.withdraw()
-                        self.notice_text = "Sensor dashboard hidden"
-                    self.notice_until_ms = pygame.time.get_ticks() + 1800
-
-        # The scene can receive focus instead of the separate Pygame controller.
-        # Accept the essential task keys from either window.
-        self.bullet_events = p.getKeyboardEvents()
-
-        if self.bullet_events.get(ord(" "), 0) & p.KEY_WAS_TRIGGERED:
-            self.interact_requested = True
-        if self.bullet_key_triggered("r"):
-            reset_requested = True
-        if self.bullet_key_triggered("b"):
-            manual_requested = True
-        if self.bullet_key_triggered("k") and self.live_sensor_input is not None:
-            calibrate_requested = True
-        if self.bullet_key_triggered("l") and self.live_sensor_input is not None:
-            start_live_requested = True
+            if key == pygame.K_i:
+                if self.sensor_window.state() == "withdrawn":
+                    self.sensor_window.deiconify()
+                    self.sensor_window.lift()
+                    self.notice_text = "Sensor dashboard shown"
+                else:
+                    self.sensor_window.withdraw()
+                    self.notice_text = "Sensor dashboard hidden"
+                self.notice_until_ms = pygame.time.get_ticks() + 1800
 
         if (start_live_requested or calibrate_requested) and (
             getattr(self, "live_setup", None) is not None or getattr(self.args, "replay", None)
@@ -245,6 +247,7 @@ class InputMixin:
             )
             p.resetBaseVelocity(self.target_body, [0, 0, 0], [0, 0, 0])
             self.target_anchor_constraint = self.anchor_target_to_world()
+            self.target_position = tuple(self.target_start_position)
 
             if self.live_sensor_input is not None:
                 self.live_feedback_active = False
@@ -272,6 +275,14 @@ class InputMixin:
             )
             self.notice_until_ms = pygame.time.get_ticks() + 2200
 
+    def key_held(self, key: int) -> bool:
+        """Accept manual arm controls in either simulation window."""
+        if self.keys[key]:
+            return True
+        if key in BULLET_ARROWS:
+            return bool(self.bullet_events.get(BULLET_ARROWS[key], 0) & p.KEY_IS_DOWN)
+        return self.bullet_key_down(chr(key))
+
     def bullet_key_down(self, letter: str) -> bool:
         return any(
             self.bullet_events.get(ord(key), 0) & p.KEY_IS_DOWN
@@ -287,7 +298,11 @@ class InputMixin:
     def update_arm(self) -> None:
         """Apply live or manual arm movement at the existing speed limits."""
         speed_mult = 1.0
-        if self.keys[pygame.K_LCTRL] or self.keys[pygame.K_RCTRL]:
+        if (
+            self.keys[pygame.K_LCTRL]
+            or self.keys[pygame.K_RCTRL]
+            or self.bullet_events.get(p.B3G_CONTROL, 0) & p.KEY_IS_DOWN
+        ):
             speed_mult = 0.25
 
         if self.h_reach_requested or self.auto_grasp_pending:
@@ -390,58 +405,20 @@ class InputMixin:
         elif self.args.control == "camera-imu":
             self.manual_motion.reset()
         else:
-            delta_should_y = self.manual_motion.step(
-                self.keys,
-                pygame.K_s,
-                pygame.K_w,
-                "shoulder_y",
-                self.arm.shoulder.angle_y,
-                speed_mult,
-                self.loop_dt_s,
-            )
-            delta_should_z = self.manual_motion.step(
-                self.keys,
-                pygame.K_d,
-                pygame.K_a,
-                "shoulder_z",
-                self.arm.shoulder.angle_z,
-                speed_mult,
-                self.loop_dt_s,
-            )
-            delta_should_x = self.manual_motion.step(
-                self.keys,
-                pygame.K_e,
-                pygame.K_q,
-                "shoulder_x",
-                self.arm.shoulder.angle_x,
-                speed_mult,
-                self.loop_dt_s,
-            )
+            def move(name, positive, negative):
+                direction = int(self.key_held(positive)) - int(self.key_held(negative))
+                # Stop the requested pose on release instead of coasting into the table.
+                if direction * self.manual_motion.velocity_deg_s[name] <= 0:
+                    self.manual_motion.velocity_deg_s[name] = 0.0
+                return self.manual_motion.delta(direction, name, speed_mult, self.loop_dt_s)
+
+            # The mirrored left-arm URDF has the opposite swing sign to the display.
             set_shoulder(
                 self.arm,
-                x=delta_should_x,
-                y=delta_should_y,
-                z=delta_should_z,
+                x=move("shoulder_x", pygame.K_e, pygame.K_q),
+                y=move("shoulder_y", pygame.K_s, pygame.K_w),
+                z=move("shoulder_z", pygame.K_a, pygame.K_d),
                 mode="rel",
             )
-
-            delta_elbow_x = self.manual_motion.step(
-                self.keys,
-                pygame.K_UP,
-                pygame.K_DOWN,
-                "elbow_x",
-                self.arm.elbow.angle_x,
-                speed_mult,
-                self.loop_dt_s,
-            )
-            delta_wrist = self.manual_motion.step(
-                self.keys,
-                pygame.K_RIGHT,
-                pygame.K_LEFT,
-                "wrist_rotation",
-                self.arm.wrist.rotation,
-                speed_mult,
-                self.loop_dt_s,
-            )
-            set_elbow(self.arm, x=delta_elbow_x, mode="rel")
-            set_wrist(self.arm, delta_wrist, mode="rel")
+            set_elbow(self.arm, move("elbow_x", pygame.K_UP, pygame.K_DOWN), mode="rel")
+            set_wrist(self.arm, move("wrist_rotation", pygame.K_RIGHT, pygame.K_LEFT), mode="rel")

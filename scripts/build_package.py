@@ -52,6 +52,7 @@ RESOURCE_PATTERNS = (
     "tests/README.md",
     "docs/*.md",
     "docs/system-map.svg",
+    "docs/lab-layout.svg",
     "docs/aurora-arm.png",
     "artifacts/dmp_natural_motion_v11/model.npz",
     "research/*.md",

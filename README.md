@@ -20,6 +20,8 @@ Run `Setup.bat` once with internet access, then use `Start.bat` to open AURORA o
 
 **[Start here](docs/start-here.md)** to try the cup transfer without hardware. In the Control Center, choose **Robot → Show demos → Simulator demos → Cup transfer (V11)**.
 
+For keyboard or sensor control, open **Simulation**. Adjust the [two-table lab layout](docs/lab-layout.md) there.
+
 To record a movement, check [electrode placement](docs/recording-guide.md#electrode-placement), then follow the [recording guide](docs/recording-guide.md#before-the-first-trial) for calibration and capture.
 
 ## Controlling the arm

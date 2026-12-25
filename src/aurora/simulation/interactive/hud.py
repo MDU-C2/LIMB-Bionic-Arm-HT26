@@ -30,7 +30,7 @@ class HudMixin:
         self.font_small = pygame.font.SysFont("Segoe UI", 12)
         self.clock = pygame.time.Clock()
         print("\n--- Keyboard Controls ---")
-        print("Shoulder: W/S and A/D | Upper arm: Q/E")
+        print("Shoulder: W/S and A inward / D outward | Upper arm: Q/E")
         print("Elbow: Up/Down | Wrist: Left/Right | Fingers: F/G")
         print(
             "Space interact | H auto reach | R pause/reset | L/K next setup step | C camera | Esc quit"
@@ -65,16 +65,26 @@ class HudMixin:
         dz = self.target_position[2] - self.hand_position[2]
         self.hand_target_distance = math.sqrt(dx**2 + dy**2 + dz**2)
         target_is_reachable, reachability_message = is_reachable(self.target_relative_position)
-        if target_is_reachable:
+        if self.grasp_transform is not None:
             status_color = (121, 214, 168)
-            status_text = f"Target reachable - hand is {self.hand_target_distance:.2f} m away"
+            status_text = "Holding cup - press Space or G to release"
+        elif self.auto_grasp_pending:
+            status_color = (121, 214, 168)
+            status_text = f"Assisted grip ({self.auto_grasp_phase}) - press Space or G to cancel"
+        elif target_is_reachable:
+            status_color = (121, 214, 168)
+            status_text = f"Estimated within reach - hand is {self.hand_target_distance:.2f} m away"
         else:
             status_color = (255, 119, 119)
-            status_text = reachability_message.title()
+            status_text = f"Assisted reach: {reachability_message.title()}"
 
         self.screen.fill((15, 21, 31))
         self.draw_text("AURORA Arm Controller", (16, 10), (245, 248, 252), self.font_title)
-        control_label = "LIVE CAMERA + IMU" if self.args.control == "camera-imu" else "KEYBOARD"
+        control_label = (
+            "LIVE CAMERA + IMU"
+            if self.args.control == "camera-imu"
+            else "KEYBOARD | Free joint rotation"
+        )
         if self.demo is not None:
             control_label = f"DEMO: {self.demo.status} | B manual | R replay"
         self.draw_text(
@@ -99,7 +109,7 @@ class HudMixin:
         self.draw_control_row(
             133,
             "A / D",
-            "Shoulder left / right",
+            "Shoulder in / out",
             f"{self.hardware_angles_deg['shoulder_z']:.1f} deg",
         )
         self.draw_control_row(
@@ -145,14 +155,14 @@ class HudMixin:
             168,
             "H",
             "Safe approach",
-            "stopped" if self.h_contact_stop else "reach",
+            "stopped" if self.h_contact_stop else "moving" if self.h_reach_requested else "idle",
             action_x,
         )
         self.draw_control_row(203, "C / 1-3", "Change camera", self.camera_mode, action_x)
         self.draw_control_row(
             238,
             "R / L" if self.live_sensor_input is not None else "R",
-            "Align / start live" if self.live_sensor_input is not None else "Reset scene",
+            "Pause / next step" if self.live_sensor_input is not None else "Reset scene",
             "active" if self.live_feedback_active and self.live_sensor_input is not None else "",
             action_x,
         )
@@ -160,7 +170,7 @@ class HudMixin:
         pygame.draw.rect(self.screen, (24, 31, 43), pygame.Rect(16, 296, 748, 58), border_radius=8)
         self.draw_text(status_text, (30, 305), status_color, self.font)
         current_notice = self.notice_text if pygame.time.get_ticks() < self.notice_until_ms else ""
-        if not pygame.key.get_focused():
+        if not current_notice and not pygame.key.get_focused():
             current_notice = "Click here for controls; task keys also work in the 3D scene"
         elif not current_notice:
             current_notice = (
@@ -179,7 +189,7 @@ class HudMixin:
                 replaceItemUniqueId=self.reach_line_id,
             )
             self.target_text_id = p.addUserDebugText(
-                f"TARGET: CUP_ALPHA [DIST: {self.hand_target_distance:.2f}m]",
+                f"Cup 2 to 3 | {self.hand_target_distance:.2f} m",
                 [self.target_position[0], self.target_position[1], self.target_position[2] + 0.15],
                 textColorRGB=[1, 1, 0],
                 textSize=1.2,
